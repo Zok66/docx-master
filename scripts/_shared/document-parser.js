@@ -223,6 +223,21 @@ var StyleResolver = class {
 			const v = wVal(outlineLvl);
 			if (v !== null) out.outlineLevel = parseInt(v, 10);
 		}
+		/** Paragraph shading (段落底纹) — `w:shd` on pPr. Mirrors the config
+		* shape (`{ fill, color?, pattern? }`) so the field round-trips through
+		* `fromParagraph` extraction and shows up in inspect reports. Absent /
+		* `fill="auto"` means "no fill", which is not the same as white. */
+		const shd = firstChildNS(pPrEl, NS.w, "shd");
+		if (shd) {
+			const fill = wAttr(shd, "fill");
+			if (fill && fill !== "auto") {
+				out.shading = { fill };
+				const pattern = wAttr(shd, "val");
+				if (pattern && pattern !== "clear") out.shading.pattern = pattern;
+				const shdColor = wAttr(shd, "color");
+				if (shdColor && shdColor !== "auto") out.shading.color = shdColor;
+			}
+		}
 		const numPr = firstChildNS(pPrEl, NS.w, "numPr");
 		if (numPr) {
 			const numId = firstChildNS(numPr, NS.w, "numId");

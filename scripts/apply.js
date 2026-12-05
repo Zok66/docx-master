@@ -1110,6 +1110,7 @@ function extractPriorDisplayFields(resolver, styleId) {
 	if (pPr.firstLineIndentChars !== void 0) out.firstLineIndent = charUnitsToString(pPr.firstLineIndentChars);
 	else if (pPr.firstLineIndent !== void 0) out.firstLineIndent = twipsToPtString(pPr.firstLineIndent);
 	if (pPr.outlineLevel !== void 0) out.outlineLevel = pPr.outlineLevel;
+	if (pPr.shading) out.shading = pPr.shading;
 	return out;
 }
 /** Resolve the OOXML `lineRule` attribute string (or missing) to the
@@ -1151,6 +1152,7 @@ function computedStyleToEntry(r, pp) {
 	if (pp.indentLeft !== void 0) out.indentLeft = twipsToPtString(pp.indentLeft);
 	if (pp.indentRight !== void 0) out.indentRight = twipsToPtString(pp.indentRight);
 	if (pp.outlineLevel !== void 0) out.outlineLevel = pp.outlineLevel;
+	if (pp.shading) out.shading = pp.shading;
 	return out;
 }
 /**
@@ -1243,7 +1245,7 @@ function upsertStyle(stylesDoc, def) {
 		}
 		else if (bo) target.removeChild(bo);
 	}
-	const hasPPrChange = def.outlineLevel !== void 0 || def.alignment !== void 0 || def.spaceBefore !== void 0 || def.spaceAfter !== void 0 || def.lineSpacing !== void 0 || def.firstLineIndent != null || def.hangingIndent != null || def.indentLeft != null || def.indentRight != null;
+	const hasPPrChange = def.outlineLevel !== void 0 || def.alignment !== void 0 || def.spaceBefore !== void 0 || def.spaceAfter !== void 0 || def.lineSpacing !== void 0 || def.firstLineIndent != null || def.hangingIndent != null || def.indentLeft != null || def.indentRight != null || def.shading !== void 0;
 	let pPr = firstChildNS(target, w, "pPr");
 	if (hasPPrChange) {
 		if (!pPr) {
@@ -1291,6 +1293,11 @@ function upsertStyle(stylesDoc, def) {
 				if (r) setIndentAttr(ind, "right", r);
 			}
 			if (!ind.parentNode) insertChildInOrder(pPr, ind, PPR_CHILD_ORDER);
+		}
+		if (def.shading) {
+			const staleShd = firstChildNS(pPr, w, "shd");
+			if (staleShd) pPr.removeChild(staleShd);
+			insertChildInOrder(pPr, buildShdElement(stylesDoc, def.shading), PPR_CHILD_ORDER);
 		}
 	}
 	const hasRPrChange = def.fontLatin !== void 0 || def.fontCJK !== void 0 || def.size !== void 0 || def.bold !== void 0 || def.italic !== void 0 || def.color !== void 0 || def.vertAlign !== void 0;
@@ -4780,6 +4787,22 @@ const RPR_MANAGED_LOCAL_NAMES = new Set([
 	"vertAlign",
 	"rtl"
 ]);
+/** Build a `<w:shd>` element from a `ShadingSchema`-shaped value.
+*
+* Shared by every paragraph-shading consumer (direct `paraFormat`, style
+* definitions) so the attribute set can never drift between them. `pattern`
+* defaults to "clear" — the only value that produces a flat fill; the 15
+* patterned values exist for Word's legacy shading UI, not for modern use.
+* Caller is responsible for placing the element per PPR_CHILD_ORDER.
+*/
+function buildShdElement(ownerDoc, shading) {
+	const w = NS.w;
+	const shd = ownerDoc.createElementNS(w, "w:shd");
+	shd.setAttributeNS(w, "w:val", shading.pattern ?? "clear");
+	if (shading.color !== void 0) shd.setAttributeNS(w, "w:color", shading.color);
+	shd.setAttributeNS(w, "w:fill", shading.fill);
+	return shd;
+}
 function buildPPrChildren(fmt, ownerDoc) {
 	const out = [];
 	// Push order follows CT_PPrBase child order (ECMA-376 §17.3.1.26):
@@ -4792,13 +4815,7 @@ function buildPPrChildren(fmt, ownerDoc) {
 	if (fmt.keepLines !== void 0) out.push(toggleElement(ownerDoc, "w:keepLines", fmt.keepLines));
 	if (fmt.pageBreakBefore !== void 0) out.push(toggleElement(ownerDoc, "w:pageBreakBefore", fmt.pageBreakBefore));
 	if (fmt.widowControl !== void 0) out.push(toggleElement(ownerDoc, "w:widowControl", fmt.widowControl));
-	if (fmt.shading) {
-		const shd = ownerDoc.createElementNS(w$12, "w:shd");
-		shd.setAttributeNS(w$12, "w:val", fmt.shading.pattern ?? "clear");
-		if (fmt.shading.color !== void 0) shd.setAttributeNS(w$12, "w:color", fmt.shading.color);
-		shd.setAttributeNS(w$12, "w:fill", fmt.shading.fill);
-		out.push(shd);
-	}
+	if (fmt.shading) out.push(buildShdElement(ownerDoc, fmt.shading));
 	if (fmt.kinsoku !== void 0) out.push(toggleElement(ownerDoc, "w:kinsoku", fmt.kinsoku));
 	if (fmt.wordWrap !== void 0) out.push(toggleElement(ownerDoc, "w:wordWrap", fmt.wordWrap));
 	if (fmt.overflowPunct !== void 0) out.push(toggleElement(ownerDoc, "w:overflowPunct", fmt.overflowPunct));
@@ -12401,6 +12418,30 @@ const RunFormatSchema = strictObject({
 		space: optional(LengthValue)
 	}))
 });
+/** Paragraph shading (段落底纹) — `w:shd` inside `pPr`.
+*
+* Single source of truth for the three places that accept it:
+*   1. `edits[].paraFormat.shading` / every Block's `paraFormat` (paragraph direct format)
+*   2. `styles[].shading` / `styles[].overrides.shading` (style definition — the
+*      reusable form; prefer this over per-paragraph repetition)
+*   3. `format` op's `paraFormat` (retrofit an existing paragraph)
+*
+* NOT the same thing as `runFormat.shading` (character shading, `w:shd` inside
+* `rPr` — paints the glyph box only) or a table cell's `shading` (lines up per
+* cell, cannot bleed across the text column). Use this one when the fill must
+* span the full text width, e.g. diff-style added / removed lines.
+*
+* Wire order matters: `<w:shd>` sits after `w:pBdr` and before `w:tabs` in
+* CT_PPrBase — PPR_CHILD_ORDER already encodes that. */
+const ShadingSchema = strictObject({
+	fill: ColorHex,
+	color: optional(ColorHex),
+	pattern: optional(_enum([
+		"clear", "solid", "pct5", "pct10", "pct20", "pct25",
+		"pct30", "pct40", "pct50", "pct60", "pct70", "pct75",
+		"pct80", "pct90", "diagCross", "horizontalStripe", "verticalStripe"
+	]))
+});
 const ParagraphFormatSchema = strictObject({
 	alignment: optional(_enum([
 		"left",
@@ -12446,17 +12487,9 @@ const ParagraphFormatSchema = strictObject({
 	textAlignment: optional(_enum([
 		"auto", "baseline", "center", "top", "bottom"
 	])),
-	/** Paragraph shading (段落底纹). `w:shd` on pPr — fill + optional
-	* pattern color; pattern is "clear" unless given. */
-	shading: optional(strictObject({
-		fill: ColorHex,
-		color: optional(ColorHex),
-		pattern: optional(_enum([
-			"clear", "solid", "pct5", "pct10", "pct20", "pct25",
-			"pct30", "pct40", "pct50", "pct60", "pct70", "pct75",
-			"pct80", "pct90", "diagCross", "horizontalStripe", "verticalStripe"
-		]))
-	}))
+	/** Paragraph shading — full-text-width fill behind the paragraph.
+	* Shape shared with `styles[].shading` via `ShadingSchema`. */
+	shading: optional(ShadingSchema)
 });
 const InlineRunSchema = strictObject({
 	text: string(),
@@ -13125,7 +13158,12 @@ const styleFormatFields = {
 		"superscript",
 		"subscript",
 		"baseline"
-	]))
+	])),
+	/** Style-level paragraph shading (`w:shd` in the style's `pPr`). Same
+	* shape and wire position as the direct-format field — declaring it here
+	* makes the fill a reusable, semantically named style instead of a
+	* per-paragraph repeat. `overrides` accepts it too. */
+	shading: optional(ShadingSchema)
 };
 const StyleOverridesSchema = strictObject(styleFormatFields);
 const StyleEntrySchema = strictObject({

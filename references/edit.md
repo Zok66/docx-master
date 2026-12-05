@@ -140,6 +140,9 @@ Inside a paragraph's `text` array, alongside `{ "text": ..., "format": ... }` ru
 
 Extended paragraph fields (第十三轮): `keepNext` (与下段同页), `keepLines` (段中不分页), `pageBreakBefore` (段前分页), `widowControl` (孤行控制, `false` 显式关), `snapToGrid` (与文档网格对齐), `kinsoku` (按中文习惯控制首尾字符), `wordWrap` (`false` = 允许西文在单词中间换行), `overflowPunct` (允许标点溢出边界), `topLinePunct` (允许行首标点压缩), `autoSpaceDE` / `autoSpaceDN` (自动调整中西文 / 中文与数字间距), `textAlignment` (`"auto" | "baseline" | "center" | "top" | "bottom"` — 文本对齐方式), `shading` (`{ fill, color?, pattern? }` — 段落底纹, pattern 默认 clear).
 
+**段落底纹的三个作用域**（`shading` 同名、效果不同，按内容宽度需求选）：
+`styles[].shading` → 样式级，可复用语义（如 diff 增删行），推荐用于成组的同类段落；`paraFormat.shading`（Block / `format` op）→ 单段覆盖，样式级同名字段会被它压过；`runFormat.shading` → 字符底纹，只涂文字紧邻框，不铺满文本列。表格 `shading` 是按单元格涂色，跨不过列边界。需要"整行通栏底色"时只能用前两者。
+
 **Length values** — anywhere a length is expected (`size`, `spaceBefore` / `spaceAfter`, `width` / `height`, border `size`, indent forms, table column widths) accept the same shape: a bare number (pt) or one of `"Npt"` / `"Ncm"` / `"Nmm"` / `"Nin"`. Use whatever matches the user's prompt — `"2.54cm"` is no extra cost over `"72pt"`. Indents additionally accept `"Nchar"` (Word's "首行缩进 N 字符" — auto-scales with font size; preferred for CJK body text where character-units survive size changes).
 
 ## Track-changes mode

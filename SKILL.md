@@ -63,20 +63,20 @@ merge runs (pre-pass — only when `mergeRuns: true` / `--merge-runs`)
 
 Need fields / notes / page numbers / images? Run `extend` on `apply`'s output — the two are complementary, not alternatives. It re-declares root namespaces per part, keeps rendering namespaces (`wps` / `wpg` / `wpc`) out of `mc:Ignorable`, and handles ordering + part registration ([element-order.md](references/element-order.md), [ooxml-extension-points.md](references/ooxml-extension-points.md)).
 
-Sparse by design — only declared blocks apply; untouched styles / numbering / paragraphs / theme stay as they are. **Declare only what's wrong, missing, or what the user explicitly asks to change.**
+Sparse by design — only declared blocks apply; untouched styles / numbering / paragraphs / theme stay as-is. **Declare only what's wrong, missing, or explicitly requested.**
 
-**Creating from scratch.** Omit `source` to scaffold from the bundled blank template (one empty Normal paragraph, A4 portrait). `styles[]` must use Mode B (direct fields) — there is nothing to extract from. Paragraph 1 is a `replace` / `insert-after` target (`insert-before` leaves a stray leading empty paragraph; `delete` would empty the body). Incompatible with `template`.
+**Creating from scratch.** Omit `source` to scaffold from the bundled blank template (one empty Normal paragraph, A4 portrait). `styles[]` must use Mode B (direct fields) — nothing to extract. Paragraph 1 is a `replace` / `insert-after` target (`insert-before` leaves a stray leading empty paragraph; `delete` would empty the body). Incompatible with `template`.
 
-**Documents of unknown provenance.** Word-authored files (and anything round-tripped through another tool) fragment a paragraph's text across many runs, so a phrase visible on the page is often not one contiguous string in the XML and text-matched anchors / `set-run` silently miss it. Fix before designing anything: `node scripts/merge_runs.js <file>` as a standalone pre-pass, or `mergeRuns: true` (CLI `--merge-runs`) so `apply` merges before it parses and every index you write refers to the merged layout. Rendering is unchanged either way; runs inside different `<w:ins>` / `<w:del>` wrappers are never joined.
+**Documents of unknown provenance.** Word-authored files (and anything round-tripped through another tool) fragment a paragraph's text across many runs, so a phrase visible on the page is often not one contiguous string in the XML and text-matched anchors / `set-run` silently miss it. Fix first: `node scripts/merge_runs.js <file>` as a pre-pass, or `mergeRuns: true` (CLI `--merge-runs`) so `apply` merges before parsing and every index you write refers to the merged layout. Rendering is unchanged; runs inside different `<w:ins>` / `<w:del>` wrappers are never joined.
 
 ## Workflow
 
-1. **Survey.** `overview` first. Note from its output: **structure** (heading levels, numbering schemes with consumption counts — 0 = orphan, fingerprints, skeleton); **chrome formatting** (the direct `pPr` / `rPr` content paragraphs carry — this IS the document's typographic convention, so don't redeclare those attributes on re-tagging styles); **typed structural prefixes** (heading shapes `第N章` / `一、` / `1.1` feed `pattern_rules`; caption shapes and in-prose counters feed caption / cross-ref migration via `edits[]`); **form-fill paragraphs** (`label + gap`, or `label + ____` with a `<w:u/>` run); **source content** for fill tasks (roles that will land, heading depth, list / figure / table / equation presence).
+1. **Survey.** `overview` first. Note: **structure** (heading levels, numbering schemes with consumption counts — 0 = orphan, fingerprints, skeleton); **chrome formatting** (the direct `pPr` / `rPr` those paragraphs carry — that IS the typographic convention; don't redeclare those attributes on re-tagging styles); **typed structural prefixes** (heading shapes `第N章` / `一、` / `1.1` feed `pattern_rules`; caption shapes and in-prose counters feed caption / cross-ref migration via `edits[]`); **form-fill paragraphs** (`label + gap`, or `label + ____` with a `<w:u/>` run); **source content** for fill tasks (roles to land, heading depth, list / figure / table / equation presence).
 2. **Design ONE config.** Plan styles first from the content's structural outline; route in one config. Config blocks (`styles` / `numbering` / `pattern_rules` / `bulk_rules` / `assignments` / `exclude` / `edits`) — see [standardize.md §1–§3](references/standardize.md) and [edit.md](references/edit.md). Reactive additions accrete debt.
 3. **Dry-run.** `apply --dry-run` first; read the change report's signals (Style Resolution / Sample Affected / Implicit-keep failure / unmatched stripPrefix) against intent — see [standardize.md §5](references/standardize.md).
 4. **Apply.** Output is a fresh docx; the original is never modified.
 
-**Keep reconnaissance cheap.** These tools emit hundreds of lines — pass truncation flags (`overview --paras=A..B|none`, `--limit N`, `--problems-only`, `--json`, `--quiet`) so only the needed slice enters context; fetch a fact once, reuse it. Full list: [tools.md](references/tools.md) § 输出裁剪.
+**Keep reconnaissance cheap.** These tools emit hundreds of lines — pass truncation flags (`overview --paras=A..B|none`, `--limit N`, `--problems-only`, `--json`, `--quiet`) so only the needed slice enters context; fetch once, reuse. Full list: [tools.md](references/tools.md) § 输出裁剪.
 
 ## Asking the user
 
@@ -84,7 +84,7 @@ Default: don't ask. Ask only for — typed sentinel mid-prose vs. heading · bol
 
 ## Out of scope
 
-**Blocked — surface to the user:** layout-**table** restructuring, TOC body content, page-number cites. Paragraphs *inside* layout-table cells ARE indexed and fully editable; only the table holding them is off-limits.
+**Blocked — surface to the user:** layout-**table** restructuring, TOC body content, page-number cites. Paragraphs *inside* layout-table cells ARE indexed and editable; only the table holding them is off-limits.
 
 **Supported, despite appearances:** footnote / endnote *bodies* via `extend` (`{"op": "footnote"}` / `"endnote"}` creates part + rel + id; only *indexing* is absent — notes live in `word/footnotes.xml` / `word/endnotes.xml`); comments via PRO `comment.py`; page setup + headers / footers incl. per-section overrides ([extend.md](references/extend.md), [config-schema.md §page setup](references/config-schema.md#page-setup), [header-footer.md](references/header-footer.md)).
 
@@ -92,17 +92,18 @@ Default: don't ask. Ask only for — typed sentinel mid-prose vs. heading · bol
 
 ## Tool index
 
-All tools run as `node <script> <args>` → stdout. Write / delivery commands are in § Commands above; **完整调用、参数与输出裁剪 → [tools.md](references/tools.md)**。
+All tools: `node <script> <args>` → stdout. Writes are in § Commands; **调用与输出裁剪 → [tools.md](references/tools.md)**。
 
-- `overview` — always first: structure, page setup, theme, style defs, numbering usage, fingerprints, skeleton
-- `inspect_range` · `inspect_runs` · `inspect_neighbors` — paragraph range + computed styles · per-run rPr (also form-fill segments) · surrounding paragraphs (caption / first-after-heading)
-- `inspect_style` · `inspect_style_def` — role a fingerprint plays · existing `styleId` definitions + `basedOn` chain
-- `inspect_section` · `inspect_table` — page-setup differences between sections · top-level tables with cell spans
-- `inspect_blockers` — paragraphs the edit phase refuses: tracked changes, complex fields, SDT
+- `overview` — always first: structure, page setup, theme, styles, numbering usage, fingerprints, skeleton
+- `inspect_range` · `inspect_runs` · `inspect_neighbors` — paragraph range + computed styles · per-run rPr (also form-fill) · surrounding paragraphs (caption / after-heading)
+- `inspect_style` · `inspect_style_def` — fingerprint role · existing `styleId` defs + `basedOn` chain
+- `inspect_section` · `inspect_table` — page-setup differences between sections · top-level tables with spans
+- `inspect_blockers` — what the edit phase refuses: tracked changes, fields, SDT
 - `inspect_bookmarks` — bookmarks + references naming one + dangling ones (non-zero exit on problems)
-- `inspect_caption` · `migrate_captions` — existing SEQ captions · detector for hand-numbered caption paragraphs
-- `find_paragraphs` · `find_text` — paragraph regex · character-level locator (paragraph / run / offset)
-- `merge_runs` — coalesce fragmented runs; before a surgical edit on unknown-provenance files
+- `inspect_caption` · `migrate_captions` — existing SEQ captions · hand-numbered caption detector
+- `find_paragraphs` · `find_text` — paragraph regex · char-level locator (para / run / offset)
+- `merge_runs` — coalesce fragmented runs; pre-pass for unknown-provenance files
+- `diff_demo` — JSON / `git diff` → red-green diff demo doc. **Code-line leading is fixed, not a choice: `exact` = size × 1.45, 0 before/after, never a multiple (grid multiplies it)** → [diff-demo.md](references/diff-demo.md)
 
 ## PRO toolchain (optional extension)
 
@@ -112,9 +113,9 @@ The Node engine is the default and zero-dependency. The vendored Python toolchai
 
 ## Delivery gate
 
-Schema validation answers *is this file well-formed?* — never *is this what the user asked for?* A footer carrying an unrequested title validates perfectly. Both get answered before handover:
+Schema validation answers *is this file well-formed?* — never *is this what the user asked for?* Both get answered before handover:
 
-1. Probe — `node scripts/doctor.js`: always exits 0 (a report, not a gate)
+1. Probe — `node scripts/doctor.js` (always exits 0)
 2. Dry-run each config edit — `node scripts/apply.js --dry-run <cfg>`
 3. Run the whole chain — `node scripts/pipeline.js build.json`: aborts on first failure, auto-appends validation
 4. Assert the artifact — `node scripts/verify.js verify.json`: exit 1 on any failed assertion
@@ -137,8 +138,8 @@ a config that touches those points.
 - Edit blockers: the edit phase refuses paragraphs inside existing tracked changes / complex fields / SDT controls — run `inspect_blockers` first. **Ordering rule that follows: SDTs are inserted LAST** — every `edits[]` op first, then `extend` / raw fragments. An SDT placed before the edit phase silently blocks every later edit targeting paragraphs inside it.
 - **A bookmark has to exist before anything names it.** Three doors create one — a Block's `anchor` (content this run emits; pre-scanned, so forward refs work), `format`'s `anchor` (a paragraph already on disk), `extend`'s `bookmark` op (any paragraph, or a `from`/`to` range). Wire it via `refTo` → REF, `{ "link": "#name" }` → in-page jump, `extend field` → `PAGEREF` / `TOC \b name`. `display: "number"` needs an auto-numbered target, else `"full"`. Table: [cross-references.md](references/cross-references.md#creating-an-anchor--the-three-doors).
 - `_Toc*` / `_Ref*` / `_GoBack` bookmarks are **Word's, not yours** — written when Word updates a field. The TOC field ships *empty* by design ([toc_field](references/extend.md)); the `_Toc*` + PAGEREF + HYPERLINK triplets behind clickable TOC entries appear only after Word recomputes. Never cite or hand-edit them. A `_Toc*` reference whose bookmark is gone IS a defect — `inspect_bookmarks` and `refsResolve` catch exactly that.
-- **Before delivering, run the PRO validator too** — `python pro/scripts/validate.py out.docx`, not just `validate.js`; the two check different layers (XSD + OPC graph vs. Node schema pass). Non-zero exit = not done. One half of the gate; `verify` is the other.
-- **XSD validation never touches the network.** Every bundled schema compiles under `no_network=True`. If you edit anything under `pro/schemas/`, run `python pro/scripts/schema_selfcheck.py` (exit 0 required) — a remote `schemaLocation` now fails at compile time instead of silently prompting for an outbound connection. Rules: [pro-toolchain.md §8](references/pro-toolchain.md).
+- **Before delivering, run the PRO validator too** — `python pro/scripts/validate.py out.docx`; it checks XSD + OPC graph, `validate.js` only the Node schema pass. Non-zero exit = not done. Half of the gate; `verify` is the other.
+- **XSD validation never touches the network** — bundled schemas compile under `no_network=True`; after editing `pro/schemas/`, `python pro/scripts/schema_selfcheck.py` must exit 0. Rules: [pro-toolchain.md §8](references/pro-toolchain.md).
 - **Multi-step chains go through `pipeline`, not by hand.** Separately-remembered `apply` / `extend` commands are how a stale intermediate ships: regenerate the config *source* but forget to re-emit the JSON, and the writer re-writes the previous config while every validator reports PASS.
 - **`mergeRuns` renumbers runs** — the only pre-pass that mutates the source DOM ahead of design decisions, so a `set-run` locator written against the fragment-laden original shifts under it. Reach for it *instead of* hand-addressing `runIndex`, not alongside. Idempotent.
 
@@ -146,8 +147,7 @@ Block-level config details: [standardize.md](references/standardize.md), [edit.m
 
 ## Where things live
 
-- **Field semantics** → [config-schema.md](references/config-schema.md) · **Tool invocations / flags / truncation** → [tools.md](references/tools.md) · **Locator + op contracts** → [edit.md](references/edit.md)
-- **Workflows** (audit / standardize / edit) → [audit.md](references/audit.md), [standardize.md](references/standardize.md), [edit.md](references/edit.md)
-- **Delivery gate** (assertions / manifest / handover checklist) → [delivery-gate.md](references/delivery-gate.md) · **Engine auto-behavior** → [engine-behavior.md](references/engine-behavior.md)
-- **Domain knowledge** → [numbering-formats.md](references/numbering-formats.md), [captions.md](references/captions.md), [tables.md](references/tables.md), [equations.md](references/equations.md), [cross-references.md](references/cross-references.md), [header-footer.md](references/header-footer.md), [chinese-font-sizes.md](references/chinese-font-sizes.md)
-- **PRO toolchain** → [pro-toolchain.md](references/pro-toolchain.md) · **pro-only ops**（水印/形状/图表/OLE/智能图形）→ [pro-only-ops.md](references/pro-only-ops.md) · **Element order** → [element-order.md](references/element-order.md) · **Extension points** → [ooxml-extension-points.md](references/ooxml-extension-points.md) · **Changes** → [CHANGELOG](CHANGELOG.md)
+Everything else is linked where it applies. Entry points found **only** here:
+[tables.md](references/tables.md) · [equations.md](references/equations.md) ·
+[numbering-formats.md](references/numbering-formats.md) · **pro-only ops**（水印/形状/图表/OLE/智能图形）
+→ [pro-only-ops.md](references/pro-only-ops.md) · Changes → [CHANGELOG](CHANGELOG.md).

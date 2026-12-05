@@ -5,6 +5,83 @@
 
 ---
 
+## 规范 —— 代码行行距定为硬性规范，并加可执行守卫
+
+起因：`diff_demo` 已在脚本默认值里用 `exact` 固定行距，但「行距必须紧凑」只写在「坑」章节里，
+读起来像一条可选建议。实测证据：同一份内容用倍数 1.3 渲染出行高 42.7px（150dpi），而 9pt 字
+的墨迹仅 19px —— 2.28 倍松散，行与行失去视觉连续性，diff 比对成本翻倍。既然这是本需求类型的
+技术要求而非风格偏好，就必须可声明、可验证。
+
+- **`references/diff-demo.md`** 新增「硬性规范：代码 diff 演示的行距必须紧凑（不可协商）」：
+  规定 `exact` 固定值 = 字号 × 1.45、段前后为 0、单行色带 ≤ 字号 × 1.6pt 的验收阈值；给出
+  合格 / 不合格的实测对照（27.5px vs 42.7px）；说明非默认 `docGrid` 下的适配方式与「绝不
+  退回倍数行距」的边界。
+- **`SKILL.md`** Tool index 的 `diff_demo` 条目直接载明该规范（`exact` = size × 1.45、0
+  before/after、never a multiple），使 Agent 在主入口即可见，无需翻阅 reference。
+- **`tests/run.mjs`** 新增「代码行行距契约」段：向 `diff_demo --emit-config -` 索要合成配置，
+  断言每个 `Diff*` 样式的 `lineSpacing` 是带 `pt` 单位的字符串（= `w:lineRule="exact"`）、
+  数值等于字号 × 1.45、且 `spaceBefore` / `spaceAfter` 均为 0。**只查源码字符串不够** ——
+  把 `exact` 改回倍数同样能编译通过，必须查运行时产物。已注入回归自测（改写为 `size * 1.3`
+  → 4 个样式全部报红），确认守卫有效后复原。
+- **`scripts/diff_demo.js`**：`--emit-config -` 输出到 stdout（守卫与管道调用所需）；
+  设 `lint.panguSpacing: false` —— diff 源文本天然中英混排，Word 的 `autoSpaceDE/DN` 已
+  渲染 CJK↔Latin 间隙，手打 ASCII 空格反而叠加过宽，该提示对本文件类属纯噪音。
+
+## 新增 —— `diff_demo`：代码改动演示文档一键生成
+
+起因：diff 演示此前只存在「引擎恰好支持段落底纹」这一底层能力，**成品用法完全没有固化** ——
+配置散落在临时目录，配色与样式每次重写，四个已实测的排版缺陷（网格行距乘算、ctx 行缺
+gutter、节选统计矛盾、行首缩进丢失）无从复用。属典型的「能力存在但调不出来」。
+
+- **`scripts/diff_demo.js`**：吃结构化 JSON，或直接解析 unified diff
+  （`git diff | node scripts/diff_demo.js --from-diff -`）；合成 8 个内置样式后调用 `apply.js`。
+  `--emit-config` 只出配置供二次调参，`--dry-run` 透传给 apply，`--font-size` / `--title` / `--out` 可覆盖
+- **四个坑内建为默认值**：
+  - 行距用 `exact`（字号 × 1.45），避开 `<w:docGrid linePitch="312"/>` 对倍数行距的乘算
+    —— 实测 1.3 倍被解析为 20.5pt（9pt 字的 2.28 倍），改固定值后色带 42.7px → 27.5px
+  - `ctx` 行自动前置 1 空格 gutter，文字左缘与 `-`/`+` 行对齐（实测文字起点 271 → 281，
+    残余 3px 为字形 bearing 差异，不再是一整列）
+  - `elide` 行渲染「⋯ 省略 N 行 ⋯」、文件头追加 `· 节选`，消除「+59 −7 却只展示 10 行」的自相矛盾
+  - 文本原样写入不 trim，行首缩进依靠 `xml:space="preserve"` 保留
+- **`references/diff-demo.md`**：调用方式、输入字段表、样式与配色表、四个坑的实测数据、能力边界
+- **回归**：`tests/run.mjs` 的 smoke 段支持 `script` 型用例（此前只认 `apply --dry-run`）；
+  新增 `tests/cases/diff-demo.{json,patch}`，用真实 unified diff 锁定解析与配置合成
+
+---
+
+## 修复 —— 样式级段落底纹：能力补全 + 「文档与实现漂移」的自动化守卫
+
+起因：需要生成"删减/新增带红绿底纹"的 diff 演示文档时，查 `references/config-schema.md`
+的样式字段清单未见 `shading`，据此判为"引擎不支持整行底纹"，方案退化为「用无边框表格 +
+单元格底纹冒充」。实际引擎早有段落底纹（`buildPPrChildren` 里 `w:shd` 按
+CT_PPrBase 顺序落位），`references/edit.md` 也写明了 —— 漏判的根因是**字段清单分散在
+两份参考文件，且样式层确实没有该字段**，于是"部分缺失"被读成"整体不支持"。
+
+- **引擎补样式层**：`styleFormatFields` 增 `shading`；`hasPPrChange` 纳入 `def.shading`
+  判定（否则只声明底纹的样式不会建 `pPr`）；`upsertStyle` 写 `pPr/shd`，先移除同名单例
+  元素再按 `PPR_CHILD_ORDER` 插入。至此三个落点齐备：`edits[].paraFormat`（单段）、
+  `format` op（既有段落改造）、`styles[]`（可复用语义样式）
+- **抽取单一构造**：新增 `ShadingSchema` 与 `buildShdElement`，paragraph / run / style
+  三处 schema 与两处 emit 共用同一份定义与构造逻辑 —— 同名能力不可能再分叉
+- **能力可见（此前无法核实）**：`document-parser` 解析 `pPr/shd` 为 `{ fill, color?, pattern? }`；
+  `formatComputedPPrParts` 渲染为 `shading: <fill>`；`computedStyleToEntry` /
+  `extractPriorDisplayFields` 同步映射。于是 `inspect_range` / `inspect_style` 直接显示底纹，
+  Mode A 的 `fromParagraph` 提取不再静默丢掉底纹 —— 之前只能解压 XML 才能确认，等同于"能力不可观测"
+- **文档对齐**：`config-schema.md` Mode B 补 `shading` 条目（含三作用域辨析）；
+  `edit.md` 增「段落底纹的三个作用域」段，明确段落 / 字符 / 单元格三者的作用宽度差异
+- **字段契约（新增机制）**：`tests/contract.json` 增 `formatFieldContract` —— 三处 schema
+  的字段清单 + 关键字段的文档落点断言；`tests/run.mjs` 第 5 段从 `apply.js` 提取实际字段做
+  **双向**比对（源码新增未登记 / 契约有而源码已删，均失败）。今后改 schema 而不更新契约与
+  文档，测试立即变红
+- **回归用例**：`tests/cases/shading-styles` —— 样式级底纹可声明、`pattern` 缺省 `clear`、
+  样式级与直接格式两条路径并存
+- **顺带**：`SKILL.md` 回落到 20000 B 上限内（上一提交引入 XSD 规则条后已超 383 B，
+  该红灯一直未被处理 —— 契约测试的价值恰恰在于要求当场修复）
+
+回归：`tests/run.mjs --smoke` → 172/172；`pro/scripts/validate.py` 对产出 → PASSED。
+
+---
+
 ## 修复 —— PRO 校验不再联网：ECMA-376 schema 全量本地化
 
 `pro/scripts/validate.py` 编译 `opc-coreProperties.xsd` 时，`schemaLocation` 指向

@@ -96,6 +96,10 @@ function formatComputedPPrParts(pp, opts = {}) {
 	if (pp.hangingIndentChars !== void 0) parts.push(`hangingIndent: ${pp.hangingIndentChars / 100}char`);
 	else if (pp.hangingIndent !== void 0) parts.push(`hangingIndent: ${pp.hangingIndent / 20}pt`);
 	if (pp.outlineLevel !== void 0) parts.push(`outlineLevel: ${pp.outlineLevel}`);
+	if (pp.shading) {
+		const pattern = pp.shading.pattern && pp.shading.pattern !== "clear" ? `/${pp.shading.pattern}` : "";
+		parts.push(`shading: ${pp.shading.fill}${pattern}`);
+	}
 	const numId = opts.numIdDisplay === void 0 ? pp.numId ? String(pp.numId) : null : opts.numIdDisplay;
 	if (numId) parts.push(`numId: ${numId}`);
 	if (opts.includeNumLevel && pp.numLevel !== void 0) parts.push(`numLevel: ${pp.numLevel}`);

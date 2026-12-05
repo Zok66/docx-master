@@ -49,6 +49,7 @@
     "references/config-schema.md",
     "references/cross-references.md",
     "references/delivery-gate.md",
+    "references/diff-demo.md",
     "references/edit.md",
     "references/element-order.md",
     "references/engine-behavior.md",
@@ -66,6 +67,7 @@
   "requiredScripts": [
     "scripts/apply.js",
     "scripts/batch_fill.js",
+    "scripts/diff_demo.js",
     "scripts/doctor.js",
     "scripts/find_paragraphs.js",
     "scripts/find_text.js",
@@ -97,5 +99,21 @@
   ],
 
   "skillMdMaxBytes": 20000,
-  "skillMdDescriptionMaxChars": 1100
+  "skillMdDescriptionMaxChars": 1100,
+
+  "$comment_formatFields": "格式字段契约 —— 与 scripts/apply.js 里的 schema 定义逐字段比对（tests/run.mjs 第 5 段）。源码增删字段而此处未同步 → 测试失败，迫使同时更新本清单与 references/。`why` 只对易被误判『不支持』的字段写理由。",
+  "formatFieldContract": {
+    "why": "字段清单是 Agent 判断『引擎能否做到』的唯一依据；与源码漂移会导致能力被误判为不支持（shading 曾因此被漏判为缺失，改用表格单元格底纹取巧）。",
+    "sources": {
+      "paragraph": { "file": "scripts/apply.js", "symbol": "ParagraphFormatSchema", "doc": "references/edit.md" },
+      "run": { "file": "scripts/apply.js", "symbol": "RunFormatSchema", "doc": "references/edit.md" },
+      "style": { "file": "scripts/apply.js", "symbol": "styleFormatFields", "doc": "references/config-schema.md" }
+    },
+    "paragraph": ["alignment", "spaceBefore", "spaceAfter", "lineSpacing", "firstLineIndent", "hangingIndent", "indentLeft", "indentRight", "outlineLevel", "bidi", "keepNext", "keepLines", "pageBreakBefore", "widowControl", "snapToGrid", "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "textAlignment", "shading"],
+    "run": ["bold", "italic", "underline", "strike", "doubleStrike", "charSpacing", "emphasisMark", "color", "fontLatin", "fontCJK", "size", "vertAlign", "rtl", "highlight", "characterScale", "position", "shadow", "outlineText", "emboss", "imprint", "smallCaps", "allCaps", "hidden", "kern", "fontCs", "sizeCs", "underlineStyle", "underlineColor", "shading", "border"],
+    "style": ["basedOn", "fontLatin", "fontCJK", "size", "bold", "italic", "color", "alignment", "lineSpacing", "spaceBefore", "spaceAfter", "firstLineIndent", "hangingIndent", "indentLeft", "indentRight", "outlineLevel", "vertAlign", "shading"],
+    "mustDocumentIn": [
+      { "field": "shading", "scopes": ["paragraph", "run", "style"], "doc": "references/edit.md", "phrase": "段落底纹的三个作用域", "why": "三种底纹（段落 / 字符 / 单元格）作用域不同，混淆会导致用错层级或用表格取巧" }
+    ]
+  }
 }

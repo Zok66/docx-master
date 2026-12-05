@@ -6,11 +6,13 @@
  *   node tests/run.mjs --quiet    # 只打印失败项
  *   node tests/run.mjs --smoke    # 额外跑 tests/cases/*.json（需要能 spawn 子进程）
  *
- * 检查四类事实：
+ * 检查五类事实：
  *   1. 结构契约 —— frontmatter 合法、体积上限、description 长度
  *   2. 规则契约 —— tests/contract.json 里每条"不可丢失的强制规则"仍出现在 SKILL.md
  *   3. 资源契约 —— 契约清单里声明的 references / scripts 文件真实存在
  *   4. 链接完整性 —— 所有 md 的相对链接（含 #锚点）可解析
+ *   5. 格式字段契约 —— scripts/apply.js 的 schema 字段与 contract.json 双向一致，
+ *      且契约要求的字段说明仍写在指定参考文件里（防"引擎支持但文档漏记"）
  *
  * 退出码：0 = 全绿；1 = 有失败项。
  */
@@ -219,7 +221,118 @@ for (const file of mdFiles) {
 }
 if (linkCount === 0) bad('存在可校验的相对链接', '一个都没扫到 —— 正则或文件集有问题');
 
-// ---------- 5. smoke（可选） ----------
+// ---------- 5. 格式字段契约 ----------
+
+group('格式字段契约（schema ↔ contract.json）');
+
+if (contract.formatFieldContract) {
+  const ffc = contract.formatFieldContract;
+  const applySrc = fs.readFileSync(path.join(ROOT, 'scripts', 'apply.js'), 'utf8');
+
+  /** 从 `{` 起做括号平衡扫描，返回该对象的源码片段 */
+  function objSlice(fromIdx) {
+    const i = applySrc.indexOf('{', fromIdx);
+    if (i < 0) return '';
+    let depth = 0;
+    for (let k = i; k < applySrc.length; k++) {
+      if (applySrc[k] === '{') depth++;
+      else if (applySrc[k] === '}') {
+        depth--;
+        if (depth === 0) return applySrc.slice(i, k + 1);
+      }
+    }
+    return '';
+  }
+  /** 只取单级缩进的键 —— 嵌套对象（如 shading 的 fill/color）不算顶层字段 */
+  function topFields(text) {
+    return text.split('\n')
+      .map((line) => line.match(/^\t([A-Za-z][A-Za-z0-9]*):/))
+      .filter(Boolean)
+      .map((m) => m[1]);
+  }
+
+  const actual = {};
+  for (const [scope, meta] of Object.entries(ffc.sources)) {
+    const marker = meta.symbol === 'styleFormatFields'
+      ? 'const styleFormatFields = {'
+      : `const ${meta.symbol} = strictObject({`;
+    const idx = applySrc.indexOf(marker);
+    if (idx < 0) { bad(`定位 ${meta.symbol}`, `${meta.file} 中找不到该定义 —— 改名或删除了？`); continue; }
+    actual[scope] = topFields(objSlice(idx));
+  }
+
+  for (const [scope, meta] of Object.entries(ffc.sources)) {
+    const real = actual[scope];
+    if (!real) continue;
+    const declared = ffc[scope] ?? [];
+    const added = real.filter((f) => !declared.includes(f));
+    const gone = declared.filter((f) => !real.includes(f));
+    added.length
+      ? bad(`${scope} 字段已登记`, `源码新增、契约未登记：${added.join(', ')}\n      同步 tests/contract.json → formatFieldContract.${scope}，并把字段写进 ${meta.doc}`)
+      : ok(`${scope} 字段已登记（${real.length} 个）`);
+    gone.length
+      ? bad(`${scope} 契约无孤儿`, `契约有、源码已删：${gone.join(', ')} —— 文档里也不该再写`)
+      : ok(`${scope} 契约无孤儿`);
+  }
+
+  for (const rule of ffc.mustDocumentIn ?? []) {
+    const text = textOf(rule.doc);
+    if (text === null) { bad(`文档化：${rule.field}`, `${rule.doc} 不存在`); continue; }
+    text.includes(rule.phrase)
+      ? ok(`文档化：${rule.field}（${rule.scopes.join(' / ')}）→ ${rule.doc}`)
+      : bad(`文档化：${rule.field}`, `${rule.doc} 已找不到「${rule.phrase}」。原因：${rule.why}`);
+  }
+}
+
+// ---------- 6. 代码行行距契约 ----------
+
+// 「代码 diff 演示的行距必须紧凑」是不可协商的规范，不是风格偏好：
+// 倍数行距（w:lineRule="auto"）会被 docGrid 乘算 —— 1.3 × 15.6pt = 20.3pt，
+// 实测色带 42.7px 而 9pt 字墨迹仅 19px，整块松散 2.28 倍。所以这里把规范
+// 变成可执行守卫：直接向 diff_demo 索要它合成的配置，验证每一行代码样式
+// 都用 pt 固定值（exact）、段前后为 0，且数值等于字号 × 1.45。
+// 只检查源码字符串是不够的 —— 有人把 exact 改回倍数，源码照样能编译通过。
+if (fs.existsSync(path.join(ROOT, 'scripts', 'diff_demo.js'))) {
+  group('代码行行距契约（diff_demo 合成配置）');
+
+  const fixture = path.join(ROOT, 'tests', 'cases', 'diff-demo.patch');
+  const r = spawnSync(process.execPath, [
+    path.join(ROOT, 'scripts', 'diff_demo.js'),
+    '--from-diff', fixture, '--emit-config', '-',
+    '--out', path.join(ROOT, 'tests', 'cases', '.tmp-lineheight-guard.docx'),
+  ], { cwd: ROOT, encoding: 'utf8', timeout: 120000 });
+
+  if (r.status !== 0 || !r.stdout.trim().startsWith('{')) {
+    bad('diff_demo 可导出配置', `exit ${r.status}；stdout 不是 JSON：${(r.stderr || r.stdout || '').split('\n')[0]}`);
+  } else {
+    let cfg = null;
+    try { cfg = JSON.parse(r.stdout); } catch (e) { bad('配置是合法 JSON', e.message); }
+
+    const codeStyles = (cfg?.styles ?? []).filter((s) => /^Diff/.test(s.id));
+    codeStyles.length >= 4
+      ? ok(`代码行样式齐备（${codeStyles.map((s) => s.id).join(' / ')}）`)
+      : bad('代码行样式齐备', `只找到 ${codeStyles.length} 个 Diff* 样式（期望 ≥4：FileHead / Del / Ins / Ctx）`);
+
+    for (const s of codeStyles) {
+      const ls = s.lineSpacing;
+      const want = `${Math.round(s.size * 1.45 * 10) / 10}pt`;
+      // 数字 = 倍数（auto）；只有 "13.1pt" 这种带单位字符串才是 exact 固定值
+      if (typeof ls !== 'string' || !/^\d+(\.\d+)?pt$/.test(ls)) {
+        const asMultiple = typeof ls === 'number' ? `（会被当作 ${ls} 倍，docGrid 再乘 15.6pt）` : '';
+        bad(`${s.id} 行距必须是固定值`, `lineSpacing=${JSON.stringify(ls)} —— 数字被解析为「倍数」即 w:lineRule="auto"${asMultiple}，必须写 "字号 × 1.45" 的 pt 字符串（exact），见 references/diff-demo.md`);
+      } else if (ls !== want) {
+        bad(`${s.id} 行距数值`, `lineSpacing=${ls}，按 ${s.size}pt 字号应为 ${want}`);
+      } else {
+        ok(`${s.id} 行距 exact ${ls}`);
+      }
+      (s.spaceBefore === 0 && s.spaceAfter === 0)
+        ? ok(`${s.id} 段前后为 0`)
+        : bad(`${s.id} 段前后必须为 0`, `spaceBefore=${s.spaceBefore} spaceAfter=${s.spaceAfter} —— 非零间距会在相邻色带之间撕出白缝`);
+    }
+  }
+}
+
+// ---------- 7. smoke（可选） ----------
 
 if (SMOKE) {
   group('smoke cases');
@@ -232,9 +345,18 @@ if (SMOKE) {
   }
   for (const f of files) {
     const spec = JSON.parse(fs.readFileSync(path.join(casesDir, f), 'utf8'));
-    const cfg = path.resolve(ROOT, spec.config);
-    if (!fs.existsSync(cfg)) { bad(`case ${spec.name}`, `config 不存在 ${spec.config}`); continue; }
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'apply.js'), '--dry-run', cfg], {
+    // Two case shapes: an apply-config fixture (`config`), or a tool that
+    // synthesises its own config (`script` + `args`, e.g. diff_demo).
+    const isScript = Boolean(spec.script);
+    const entry = path.resolve(ROOT, isScript ? spec.script : "scripts/apply.js");
+    const cfg = spec.config ? path.resolve(ROOT, spec.config) : null;
+    if (!fs.existsSync(entry)) { bad(`case ${spec.name}`, `入口不存在 ${isScript ? spec.script : "scripts/apply.js"}`); continue; }
+    if (!isScript && !cfg) { bad(`case ${spec.name}`, "缺少 config"); continue; }
+    if (!isScript && !fs.existsSync(cfg)) { bad(`case ${spec.name}`, `config 不存在 ${spec.config}`); continue; }
+    const args = isScript
+      ? [...(spec.args || []).map((a) => (a.startsWith("-") ? a : path.resolve(ROOT, a))), "--dry-run"]
+      : ["--dry-run", cfg];
+    const r = spawnSync(process.execPath, [entry, ...args], {
       cwd: ROOT, encoding: 'utf8', timeout: 120000,
     });
     const want = spec.expectExit ?? 0;

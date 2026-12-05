@@ -1,0 +1,7 @@
+{
+  "name": "diff_demo（unified diff → 配置合成 → dry-run 通过）",
+  "script": "scripts/diff_demo.js",
+  "args": ["--from-diff", "tests/cases/diff-demo.patch", "--out", "tests/cases/.tmp-diff-demo.docx"],
+  "expectExit": 0,
+  "why": "回归：『代码改动演示文档』此前只能手写整份 apply 配置（散落在临时目录、无参考文档），且实测踩过四个坑 —— docGrid 把 1.3 倍行距乘算成 20.5pt（9pt 字的 2.28 倍）、ctx 行缺 gutter 使文字左移一整列（x=271 vs 282）、折叠 diff 的 +59 −7 与可见 10 行自相矛盾、行首缩进易被 trim。此用例锁定脚本能解析 unified diff 的 @@ 头与 -/+/空格 行、按可见行统计 +N −M、合成出的配置被 apply 接受（含 exact 行距与 DiffCtx/DiffElide 样式）。"
+}

@@ -191,6 +191,20 @@ string form when you mean an exact line height.
                                //   (0 = H1, 1 = H2, …); 9 = body text. Set on
                                //   heading styles to enable TOC / outline view /
                                //   nav pane.
+  shading:         { fill: "FDE8E8", color: "B42318", pattern: "clear" },
+                               // optional. 段落底纹 — `w:shd` in the style's
+                               //   `pPr`, spanning the full text width. Same
+                               //   shape as `paraFormat.shading` (shared
+                               //   `ShadingSchema`); declare it HERE when the
+                               //   fill is a reusable semantic role (diff
+                               //   added / removed lines, callout rows) and
+                               //   in `paraFormat` only for one-off exceptions.
+                               //   `fill` required; `color` = pattern color;
+                               //   `pattern` defaults "clear" (flat fill).
+                               //   Not to be confused with `runFormat.shading`
+                               //   (字符底纹 — glyph box only) or a table
+                               //   cell's `shading` (per-cell, cannot bleed
+                               //   past the column edge).
 }
 ```
 

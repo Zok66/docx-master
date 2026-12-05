@@ -1,0 +1,6 @@
+{
+  "name": "shading-styles（样式级段落底纹可声明且 dry-run 通过）",
+  "config": "tests/cases/shading-styles.config.json",
+  "expectExit": 0,
+  "why": "回归：styles[].shading 曾被漏实现 —— 引擎只支持 Block 的 paraFormat.shading，样式层无法承载可复用的底纹语义，逼出『用表格单元格底纹冒充整行 diff』的取巧方案。此用例锁定三件事：样式层 shading 被接受、pattern 缺省为 clear、样式级与直接格式两条路径并存不冲突。"
+}

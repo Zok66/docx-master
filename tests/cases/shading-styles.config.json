@@ -1,0 +1,41 @@
+{
+  "output": "tests/.out/smoke-shading.docx",
+  "dryRun": true,
+  "styles": [
+    {
+      "id": "DiffDel",
+      "name": "删除行",
+      "basedOn": "Normal",
+      "fontLatin": "Consolas",
+      "fontCJK": "微软雅黑",
+      "size": 10,
+      "color": "B42318",
+      "shading": { "fill": "FDE8E8" },
+      "spaceBefore": 0,
+      "spaceAfter": 0
+    },
+    {
+      "id": "DiffIns",
+      "name": "新增行",
+      "basedOn": "Normal",
+      "fontLatin": "Consolas",
+      "fontCJK": "微软雅黑",
+      "size": 10,
+      "color": "057A55",
+      "shading": { "fill": "E6F4EA" },
+      "spaceBefore": 0,
+      "spaceAfter": 0
+    }
+  ],
+  "edits": [
+    {
+      "op": "replace",
+      "at": { "type": "range", "from": 1, "to": 1 },
+      "with": [
+        { "type": "paragraph", "text": [{ "text": "- 删除行（样式级段落底纹）" }], "styleId": "DiffDel" },
+        { "type": "paragraph", "text": [{ "text": "+ 新增行（样式级段落底纹）" }], "styleId": "DiffIns" },
+        { "type": "paragraph", "text": [{ "text": "直接格式覆盖" }], "paraFormat": { "shading": { "fill": "FFF4E5" } } }
+      ]
+    }
+  ]
+}
