@@ -1,50 +1,157 @@
 {
   "$comment": "docx-master 契约清单 —— 回归测试的可断言事实。重构/精简 SKILL.md 时若误删这里的任何一条，tests/run.mjs 会失败。新增能力时同步补一条。`in` 字段指明该规则的定义处（默认 SKILL.md）；规则只有一处定义，其他文件只做指向。",
   "version": "2026-10-13",
-
   "skillMdRequiredPhrases": [
-    { "phrase": "fromParagraph: N", "why": "已存在角色的样式必须以 fromParagraph 提取 —— 防静默覆盖模板排版" },
-    { "phrase": "never the target of `replace`", "why": "content chrome 不得被替换/复制" },
-    { "phrase": "`Normal` is fallback, not a body style", "why": "Normal 不是正文样式" },
-    { "phrase": "never appear as literal text", "why": "结构化前缀不得作为字面文本落到产出里" },
-    { "phrase": "figure / equation captions go below; table captions go above", "why": "题注位置硬规则" },
-    { "phrase": "never typed counters", "why": "交叉引用必须用 InlineRef，不得手打编号" },
-    { "phrase": "firstLineIndent: \"2char\"", "why": "CJK 正文两字符首行缩进" },
-    { "phrase": "lint.panguSpacing: false", "why": "中文间距审计的静音开关" },
-    { "phrase": "Sparse by design", "why": "稀疏声明原则" },
-    { "phrase": "mergeRuns: true", "why": "未知来源文档的 run 合并前置" },
-    { "phrase": "Keep reconnaissance cheap", "why": "侦察输出裁剪（省 token）" },
-    { "phrase": "inserted LAST", "why": "SDT 必须最后插入的顺序规则" },
-    { "phrase": "has to exist before anything names it", "why": "书签必须先于引用存在" },
-    { "phrase": "Word's, not yours", "why": "_Toc*/_Ref* 属于 Word，禁止手改" },
-    { "phrase": "run the PRO validator", "why": "交付前必须跑 PRO XSD 校验" },
-    { "phrase": "Multi-step chains go through `pipeline`", "why": "多步链走 pipeline，不手搓" },
-    { "phrase": "`mergeRuns` renumbers runs", "why": "mergeRuns 会重编号 run，不可与手写 runIndex 并用" },
-    { "phrase": "Schema-valid is not delivery-ready", "why": "结构合法 ≠ 可交付" },
-    { "phrase": "pre-edits", "why": "edits locator 基于 pre-edits 状态解析" },
-    { "phrase": "Original file is never modified", "why": "原文件不可变" },
-    { "phrase": "baseline-diff", "why": "校验用基线差分，只有新引入的错误致命" },
-    { "phrase": "Update Field", "why": "TOC 内容不重生成，交由用户在 Word 更新域" },
-    { "phrase": "Paths resolve against CWD", "why": "路径解析基准" },
-    { "phrase": "Layout-table paragraphs are indexed", "why": "布局表段落可索引，数据表单元格需 cell locator" },
-    { "phrase": "Out of scope", "why": "边界声明不得丢失" },
-    { "phrase": "Incompatible with `template`", "why": "从零创建与模板导入互斥" },
-    { "phrase": "Asking the user", "why": "必要追问清单不得丢失" },
-
-    { "phrase": "Section properties are sparse-by-design", "in": "references/engine-behavior.md", "why": "节属性稀疏（引擎默认行为）" },
-    { "phrase": "Style-name preflight", "in": "references/engine-behavior.md", "why": "样式名冲突预检（引擎自动中止）" },
-    { "phrase": "is order-safe and duplicate-safe", "in": "references/engine-behavior.md", "why": "settings.elements 幂等" },
-    { "phrase": "docProps/core.xml", "in": "references/engine-behavior.md", "why": "文档属性部件自动刷新" },
-    { "phrase": "Root namespace declarations are repaired", "in": "references/engine-behavior.md", "why": "根命名空间修复 + mc:Ignorable 白名单" },
-
-    { "phrase": "engine-behavior.md", "why": "主控必须指向引擎行为子文件（规则唯一来源约定）" },
-    { "phrase": "tools.md", "why": "主控必须指向完整工具参考" },
-    { "phrase": "delivery-gate.md", "why": "主控必须指向上交付门详情" }
+    {
+      "phrase": "fromParagraph: N",
+      "why": "已存在角色的样式必须以 fromParagraph 提取 —— 防静默覆盖模板排版"
+    },
+    {
+      "phrase": "never the target of `replace`",
+      "why": "content chrome 不得被替换/复制"
+    },
+    {
+      "phrase": "`Normal` is fallback, not a body style",
+      "why": "Normal 不是正文样式"
+    },
+    {
+      "phrase": "never appear as literal text",
+      "why": "结构化前缀不得作为字面文本落到产出里"
+    },
+    {
+      "phrase": "figure / equation captions go below; table captions go above",
+      "why": "题注位置硬规则"
+    },
+    {
+      "phrase": "never typed counters",
+      "why": "交叉引用必须用 InlineRef，不得手打编号"
+    },
+    {
+      "phrase": "firstLineIndent: \"2char\"",
+      "why": "CJK 正文两字符首行缩进"
+    },
+    {
+      "phrase": "lint.panguSpacing: false",
+      "why": "中文间距审计的静音开关"
+    },
+    {
+      "phrase": "Sparse by design",
+      "why": "稀疏声明原则"
+    },
+    {
+      "phrase": "mergeRuns: true",
+      "why": "未知来源文档的 run 合并前置"
+    },
+    {
+      "phrase": "Keep reconnaissance cheap",
+      "why": "侦察输出裁剪（省 token）"
+    },
+    {
+      "phrase": "inserted LAST",
+      "why": "SDT 必须最后插入的顺序规则"
+    },
+    {
+      "phrase": "has to exist before anything names it",
+      "why": "书签必须先于引用存在"
+    },
+    {
+      "phrase": "Word's, not yours",
+      "why": "_Toc*/_Ref* 属于 Word，禁止手改"
+    },
+    {
+      "phrase": "run the PRO validator",
+      "why": "交付前必须跑 PRO XSD 校验"
+    },
+    {
+      "phrase": "Multi-step chains go through `pipeline`",
+      "why": "多步链走 pipeline，不手搓"
+    },
+    {
+      "phrase": "`mergeRuns` renumbers runs",
+      "why": "mergeRuns 会重编号 run，不可与手写 runIndex 并用"
+    },
+    {
+      "phrase": "Schema-valid is not delivery-ready",
+      "why": "结构合法 ≠ 可交付"
+    },
+    {
+      "phrase": "pre-edits",
+      "why": "edits locator 基于 pre-edits 状态解析"
+    },
+    {
+      "phrase": "Original file is never modified",
+      "why": "原文件不可变"
+    },
+    {
+      "phrase": "baseline-diff",
+      "why": "校验用基线差分，只有新引入的错误致命"
+    },
+    {
+      "phrase": "Update Field",
+      "why": "TOC 内容不重生成，交由用户在 Word 更新域"
+    },
+    {
+      "phrase": "Paths resolve against CWD",
+      "why": "路径解析基准"
+    },
+    {
+      "phrase": "Layout-table paragraphs are indexed",
+      "why": "布局表段落可索引，数据表单元格需 cell locator"
+    },
+    {
+      "phrase": "Out of scope",
+      "why": "边界声明不得丢失"
+    },
+    {
+      "phrase": "Incompatible with `template`",
+      "why": "从零创建与模板导入互斥"
+    },
+    {
+      "phrase": "Asking the user",
+      "why": "必要追问清单不得丢失"
+    },
+    {
+      "phrase": "Section properties are sparse-by-design",
+      "in": "references/engine-behavior.md",
+      "why": "节属性稀疏（引擎默认行为）"
+    },
+    {
+      "phrase": "Style-name preflight",
+      "in": "references/engine-behavior.md",
+      "why": "样式名冲突预检（引擎自动中止）"
+    },
+    {
+      "phrase": "is order-safe and duplicate-safe",
+      "in": "references/engine-behavior.md",
+      "why": "settings.elements 幂等"
+    },
+    {
+      "phrase": "docProps/core.xml",
+      "in": "references/engine-behavior.md",
+      "why": "文档属性部件自动刷新"
+    },
+    {
+      "phrase": "Root namespace declarations are repaired",
+      "in": "references/engine-behavior.md",
+      "why": "根命名空间修复 + mc:Ignorable 白名单"
+    },
+    {
+      "phrase": "engine-behavior.md",
+      "why": "主控必须指向引擎行为子文件（规则唯一来源约定）"
+    },
+    {
+      "phrase": "tools.md",
+      "why": "主控必须指向完整工具参考"
+    },
+    {
+      "phrase": "delivery-gate.md",
+      "why": "主控必须指向上交付门详情"
+    }
   ],
-
   "requiredReferenceFiles": [
     "references/audit.md",
     "references/captions.md",
+    "references/chart.md",
     "references/chinese-font-sizes.md",
     "references/config-schema.md",
     "references/cross-references.md",
@@ -55,15 +162,16 @@
     "references/engine-behavior.md",
     "references/equations.md",
     "references/extend.md",
+    "references/hard-rules.md",
     "references/header-footer.md",
     "references/numbering-formats.md",
     "references/ooxml-extension-points.md",
     "references/pro-toolchain.md",
     "references/standardize.md",
     "references/tables.md",
-    "references/tools.md"
+    "references/tools.md",
+    "references/data-bar.md"
   ],
-
   "requiredScripts": [
     "scripts/apply.js",
     "scripts/batch_fill.js",
@@ -88,32 +196,149 @@
     "scripts/validate.js",
     "scripts/verify.js"
   ],
-
   "readmeRequiredHeadings": [
-    { "file": "README.md", "heading": "## 常见问题 FAQ", "why": "README 必须提供常见问题答疑" },
-    { "file": "README.md", "heading": "## 开发规范", "why": "README 必须写明提交规范 / 硬约束 / 自检" },
-    { "file": "README.md", "heading": "## 版本与更新日志", "why": "README 必须给出当前版本与更新日志入口" },
-    { "file": "README_EN.md", "heading": "## Frequently asked questions", "why": "英文版同步提供 FAQ" },
-    { "file": "README_EN.md", "heading": "## Development conventions", "why": "英文版同步提供开发规范" },
-    { "file": "README_EN.md", "heading": "## Version & Changelog", "why": "英文版同步提供版本与更新日志" }
+    {
+      "file": "README.md",
+      "heading": "## 常见问题 FAQ",
+      "why": "README 必须提供常见问题答疑"
+    },
+    {
+      "file": "README.md",
+      "heading": "## 开发规范",
+      "why": "README 必须写明提交规范 / 硬约束 / 自检"
+    },
+    {
+      "file": "README.md",
+      "heading": "## 版本与更新日志",
+      "why": "README 必须给出当前版本与更新日志入口"
+    },
+    {
+      "file": "README_EN.md",
+      "heading": "## Frequently asked questions",
+      "why": "英文版同步提供 FAQ"
+    },
+    {
+      "file": "README_EN.md",
+      "heading": "## Development conventions",
+      "why": "英文版同步提供开发规范"
+    },
+    {
+      "file": "README_EN.md",
+      "heading": "## Version & Changelog",
+      "why": "英文版同步提供版本与更新日志"
+    }
   ],
-
   "skillMdMaxBytes": 20000,
   "skillMdDescriptionMaxChars": 1100,
-
   "$comment_formatFields": "格式字段契约 —— 与 scripts/apply.js 里的 schema 定义逐字段比对（tests/run.mjs 第 5 段）。源码增删字段而此处未同步 → 测试失败，迫使同时更新本清单与 references/。`why` 只对易被误判『不支持』的字段写理由。",
   "formatFieldContract": {
     "why": "字段清单是 Agent 判断『引擎能否做到』的唯一依据；与源码漂移会导致能力被误判为不支持（shading 曾因此被漏判为缺失，改用表格单元格底纹取巧）。",
     "sources": {
-      "paragraph": { "file": "scripts/apply.js", "symbol": "ParagraphFormatSchema", "doc": "references/edit.md" },
-      "run": { "file": "scripts/apply.js", "symbol": "RunFormatSchema", "doc": "references/edit.md" },
-      "style": { "file": "scripts/apply.js", "symbol": "styleFormatFields", "doc": "references/config-schema.md" }
+      "paragraph": {
+        "file": "scripts/apply.js",
+        "symbol": "ParagraphFormatSchema",
+        "doc": "references/edit.md"
+      },
+      "run": {
+        "file": "scripts/apply.js",
+        "symbol": "RunFormatSchema",
+        "doc": "references/edit.md"
+      },
+      "style": {
+        "file": "scripts/apply.js",
+        "symbol": "styleFormatFields",
+        "doc": "references/config-schema.md"
+      }
     },
-    "paragraph": ["alignment", "spaceBefore", "spaceAfter", "lineSpacing", "firstLineIndent", "hangingIndent", "indentLeft", "indentRight", "outlineLevel", "bidi", "keepNext", "keepLines", "pageBreakBefore", "widowControl", "snapToGrid", "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "textAlignment", "shading"],
-    "run": ["bold", "italic", "underline", "strike", "doubleStrike", "charSpacing", "emphasisMark", "color", "fontLatin", "fontCJK", "size", "vertAlign", "rtl", "highlight", "characterScale", "position", "shadow", "outlineText", "emboss", "imprint", "smallCaps", "allCaps", "hidden", "kern", "fontCs", "sizeCs", "underlineStyle", "underlineColor", "shading", "border"],
-    "style": ["basedOn", "fontLatin", "fontCJK", "size", "bold", "italic", "color", "alignment", "lineSpacing", "spaceBefore", "spaceAfter", "firstLineIndent", "hangingIndent", "indentLeft", "indentRight", "outlineLevel", "vertAlign", "shading"],
+    "paragraph": [
+      "alignment",
+      "spaceBefore",
+      "spaceAfter",
+      "lineSpacing",
+      "firstLineIndent",
+      "hangingIndent",
+      "indentLeft",
+      "indentRight",
+      "outlineLevel",
+      "bidi",
+      "keepNext",
+      "keepLines",
+      "pageBreakBefore",
+      "widowControl",
+      "snapToGrid",
+      "kinsoku",
+      "wordWrap",
+      "overflowPunct",
+      "topLinePunct",
+      "autoSpaceDE",
+      "autoSpaceDN",
+      "textAlignment",
+      "shading"
+    ],
+    "run": [
+      "bold",
+      "italic",
+      "underline",
+      "strike",
+      "doubleStrike",
+      "charSpacing",
+      "emphasisMark",
+      "color",
+      "fontLatin",
+      "fontCJK",
+      "size",
+      "vertAlign",
+      "rtl",
+      "highlight",
+      "characterScale",
+      "position",
+      "shadow",
+      "outlineText",
+      "emboss",
+      "imprint",
+      "smallCaps",
+      "allCaps",
+      "hidden",
+      "kern",
+      "fontCs",
+      "sizeCs",
+      "underlineStyle",
+      "underlineColor",
+      "shading",
+      "border"
+    ],
+    "style": [
+      "basedOn",
+      "fontLatin",
+      "fontCJK",
+      "size",
+      "bold",
+      "italic",
+      "color",
+      "alignment",
+      "lineSpacing",
+      "spaceBefore",
+      "spaceAfter",
+      "firstLineIndent",
+      "hangingIndent",
+      "indentLeft",
+      "indentRight",
+      "outlineLevel",
+      "vertAlign",
+      "shading"
+    ],
     "mustDocumentIn": [
-      { "field": "shading", "scopes": ["paragraph", "run", "style"], "doc": "references/edit.md", "phrase": "段落底纹的三个作用域", "why": "三种底纹（段落 / 字符 / 单元格）作用域不同，混淆会导致用错层级或用表格取巧" }
+      {
+        "field": "shading",
+        "scopes": [
+          "paragraph",
+          "run",
+          "style"
+        ],
+        "doc": "references/edit.md",
+        "phrase": "段落底纹的三个作用域",
+        "why": "三种底纹（段落 / 字符 / 单元格）作用域不同，混淆会导致用错层级或用表格取巧"
+      }
     ]
   }
 }

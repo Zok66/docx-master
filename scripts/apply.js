@@ -12252,6 +12252,26 @@ function formatIssue(issue, raw) {
 function flattenUnionIssues(issue) {
 	if (issue.code !== "invalid_union") return [issue];
 	const variants = issue.errors ?? [];
+
+	// Every variant rejected the discriminant itself (`type` / `op`), so no
+	// variant could ever apply. Reporting one variant's missing fields is then
+	// actively wrong: `{ "text": "x" }` without `type` came back as "with[0].src
+	// is required" (an image field) and `{ from, to }` as "at.table is required"
+	// (a cell locator) — the author would "fix" a field that was never the
+	// problem. Name the absent discriminant instead.
+	if (variants.length > 1) {
+		const disc = variants.map((v) => v.find((s) => s.code === "invalid_value" && s.path.length === 1 && (s.path[0] === "type" || s.path[0] === "op")));
+		if (disc.every(Boolean)) {
+			const field = disc[0].path[0];
+			const allowed = [...new Set(disc.flatMap((d) => d.values ?? []))];
+			const list = allowed.map((v) => JSON.stringify(v)).join(", ");
+			return [{
+				code: "custom",
+				path: [...issue.path, field],
+				message: `missing or invalid "${field}" — must be one of ${list}`
+			}];
+		}
+	}
 	let best = null;
 	for (const variant of variants) {
 		const realIssues = variant.filter((sub) => !(sub.code === "invalid_value" && sub.path.length === 1 && (sub.path[0] === "type" || sub.path[0] === "op")));

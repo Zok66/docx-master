@@ -169,6 +169,45 @@ function countMatches(xml, re) {
 	return (xml.match(re) || []).length;
 }
 
+/**
+ * Runs carrying `w:vertAlign val=<kind>`, and the text they hold.
+ *
+ * Two different units, deliberately:
+ *   - `runs` counts each marked run. One visible `[5]` is one run in a clean
+ *     document and three after `set_script` splits it out of a fragmented
+ *     paragraph, so assert with `min`, never `eq`.
+ *   - `texts` joins ADJACENT runs of the same kind within a paragraph before
+ *     recording. Splitting is invisible to the reader, so `scriptText "[5]"`
+ *     must match the reconstructed "[5]", not three fragments.
+ */
+function scanScriptRuns(xml, kind) {
+	const out = { runs: 0, texts: [] };
+	if (!xml) return out;
+	for (const para of paragraphsOf(xml)) {
+		const re = /<w:r\b[^>]*>([\s\S]*?)<\/w:r>/g;
+		let acc = null;
+		let m;
+		while ((m = re.exec(para)) !== null) {
+			const inner = m[1];
+			const rPr = /<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/.exec(inner);
+			const va = rPr ? /<w:vertAlign\b[^>]*w:val="([^"]+)"/.exec(rPr[1]) : null;
+			if (!va || va[1] !== kind) {
+				if (acc !== null) {
+					out.texts.push(acc);
+					acc = null;
+				}
+				continue;
+			}
+			out.runs += 1;
+			const texts = inner.match(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+			const t = texts.map((x) => textOf(x)).join("");
+			acc = acc === null ? t : acc + t;
+		}
+		if (acc !== null) out.texts.push(acc);
+	}
+	return out;
+}
+
 // ── document analysis ──────────────────────────────────────────────────────
 
 function parseRels(xml) {
@@ -285,17 +324,49 @@ function analyze(file) {
 		return { defined, anchored, referenced, orphans, danglingRefs, openRanges, count: defined.size };
 	})();
 
+	const supBody = scanScriptRuns(bodyXml, "superscript");
+	const subBody = scanScriptRuns(bodyXml, "subscript");
+	const supHeader = headers.reduce((acc, h) => {
+		const s = scanScriptRuns(h.xml, "superscript");
+		acc.runs += s.runs;
+		acc.texts.push(...s.texts);
+		return acc;
+	}, { runs: 0, texts: [] });
+	const subHeader = headers.reduce((acc, h) => {
+		const s = scanScriptRuns(h.xml, "subscript");
+		acc.runs += s.runs;
+		acc.texts.push(...s.texts);
+		return acc;
+	}, { runs: 0, texts: [] });
+	const supFooter = footers.reduce((acc, f) => {
+		const s = scanScriptRuns(f.xml, "superscript");
+		acc.runs += s.runs;
+		acc.texts.push(...s.texts);
+		return acc;
+	}, { runs: 0, texts: [] });
+	const subFooter = footers.reduce((acc, f) => {
+		const s = scanScriptRuns(f.xml, "subscript");
+		acc.runs += s.runs;
+		acc.texts.push(...s.texts);
+		return acc;
+	}, { runs: 0, texts: [] });
+
 	return {
 		file,
 		zip,
 		parts: { body: bodyXml, headers, footers },
 		bookmarkScan,
 		commentScan,
+		scriptScan: {
+			superscript: { body: supBody, header: supHeader, footer: supFooter },
+			subscript: { body: subBody, header: subHeader, footer: subFooter }
+		},
 		sectionCount: sectPrs.length,
 		paragraphCount: paragraphs.length,
 		paragraphTexts: paragraphs.map(textOf),
-		tableCount: countMatches(bodyXml, /<w:tbl>/g),
+		tableCount: countMatches(bodyXml, /<w:tbl(?: [^>]*)?>/g),
 		imageCount: zip.names.filter((n) => /^word\/media\//.test(n)).length,
+		chartCount: zip.names.filter((n) => /^word\/charts\/chart\d+\.xml$/.test(n)).length,
 		styles: styleIds,
 		styleNames,
 		styleIdToName,
@@ -318,11 +389,281 @@ function scopeTexts(a, scope = "all") {
 	return [a.bodyText, ...a.headerText, ...a.footerText];
 }
 
-function scopeFields(a, scope = "all") {
-	if (scope === "body") return fieldsOf(a.parts.body);
+/** Merged super/subscript run scan for one scope. */
+function scriptOf(a, kind, scope = "all") {
+	const s = a.scriptScan[kind];
+	if (scope === "body") return s.body;
+	if (scope === "header") return s.header;
+	if (scope === "footer") return s.footer;
+	return {
+		runs: s.body.runs + s.header.runs + s.footer.runs,
+		texts: [...s.body.texts, ...s.header.texts, ...s.footer.texts]
+	};
+}
+
+function scopeFields(a, scope = "all") {	if (scope === "body") return fieldsOf(a.parts.body);
 	if (scope === "header") return new Set(a.parts.headers.flatMap((h) => [...fieldsOf(h.xml)]));
 	if (scope === "footer") return new Set(a.parts.footers.flatMap((f) => [...fieldsOf(f.xml)]));
 	return a.fields;
+}
+
+/**
+ * Geometry audit for questionnaire-style data-bar tables. Schema-valid is not
+ * delivery-ready: an equal-width grid with `atLeast` rows passes XSD but is
+ * visibly offset. See references/data-bar.md (DATABAR_LAYOUT).
+ */
+function dataBarLayoutOf(a, index) {
+	const STD = { grid: "4422/1236/3186", total: 8844, row: 408, lr: 108 };
+	// Inserted fragments may carry `xmlns:a` on <w:tbl>; a literal `<w:tbl>`
+	// would then see only the tables without that declaration.
+	const tbls = a.parts.body.match(/<w:tbl(?: [^>]*)?>[\s\S]*?<\/w:tbl>/g) || [];
+	const picked = index === undefined ? tbls.map((t, i) => [i, t]) : [[index, tbls[index] || ""]];
+	const issues = [];
+	for (const [i, t] of picked) {
+		const at = `表${i}`;
+		if (!t) { issues.push(`${at} 不存在`); continue; }
+		const grid = [...t.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => +m[1]);
+		if (grid.join("/") !== STD.grid) issues.push(`${at} tblGrid=${grid.join("/")} ≠ ${STD.grid}`);
+		const tw = +(t.match(/<w:tblW w:w="(\d+)"/) || [0, 0])[1];
+		if (tw !== grid.reduce((x, y) => x + y, 0) || tw !== STD.total)
+			issues.push(`${at} tblW=${tw} ≠ sum(grid)`);
+		const trs = (t.match(/<w:tr>/g) || []).length;
+		const hs = [...t.matchAll(/<w:trHeight w:val="(\d+)" w:hRule="(\w+)"\/>/g)];
+		if (trs !== hs.length || hs.some((m) => +m[1] !== STD.row || m[2] !== "exact"))
+			issues.push(`${at} 行高 ${hs.length}/${trs} 非 ${STD.row}/exact`);
+		const tcs = (t.match(/<w:tc>/g) || []).length;
+		const vas = (t.match(/<w:vAlign w:val="center"\/>/g) || []).length;
+		if (vas !== tcs) issues.push(`${at} 垂直居中 ${vas}/${tcs}`);
+		if (!/<w:tblLayout w:type="fixed"\/>/.test(t)) issues.push(`${at} 非 fixed 布局`);
+		const mar = (t.match(/<w:tblCellMar>[\s\S]*?<\/w:tblCellMar>/) || [""])[0];
+		if (!/top w:w="0"/.test(mar) || !/bottom w:w="0"/.test(mar) ||
+		    !/left w:w="108"/.test(mar) || !/right w:w="108"/.test(mar))
+			issues.push(`${at} 单元格边距非 0/108/0/108`);
+		const bad = t.match(/w:before="(?!0")[^"]*"|w:after="(?!0")[^"]*"|w:line="(?!240")[^"]*"/g) || [];
+		if (bad.length) issues.push(`${at} ${bad.length} 处段落间距/行距非标准`);
+		// Run-level vertical centring: an inline canvas sits on the baseline
+		// (~1 pt high) and an inherited 11 pt font shifts text ~0.45 pt low.
+		const runs = t.match(/<w:r>[\s\S]*?<\/w:r>/g) || [];
+		const draws = runs.filter((r) => /<w:drawing>/.test(r));
+		const shifted = draws.filter((r) => /<w:position w:val="-2"\/>/.test(r));
+		if (shifted.length !== draws.length)
+			issues.push(`${at} 画布基线校正 ${shifted.length}/${draws.length}`);
+		// 21 half-points = 10.5 pt; the spanning title row is 23 (11.5 pt).
+		const textRuns = runs.filter((r) => !/<w:drawing>/.test(r) && /<w:t[ >]/.test(r));
+		const sized = textRuns.filter((r) => /<w:sz w:val="(?:21|23)"\/>/.test(r));
+		if (sized.length !== textRuns.length)
+			issues.push(`${at} 字号归一 ${sized.length}/${textRuns.length}`);
+		// Count jc inside pPr only: tblPr also carries `<w:jc w:val="center"/>`.
+		const pprs = t.match(/<w:pPr(?: [^>]*)?>[\s\S]*?<\/w:pPr>/g) || [];
+		const jcs = pprs.filter((p) => /<w:jc w:val="(?:left|center)"\/>/.test(p));
+		if (jcs.length !== pprs.length) issues.push(`${at} 段落对齐 ${jcs.length}/${pprs.length}`);
+	}
+	return issues;
+}
+
+/**
+ * Label-layout audit for native DrawingML pie / doughnut charts. The XML can
+ * be schema-valid while the labels are visibly skewed: a negative manualLayout
+ * x makes WPS drop the whole c:dLbl, an x-ordered column puts a label beside
+ * the wrong wedge, and showVal + showPercent with a "%" numFmt prints the same
+ * figure twice. See references/chart.md (LABEL_RING_FIT_MAX).
+ */
+/** `leader_lines: "slice"`: one solid-colour editable line per crowded wedge. */
+function sliceLeaderIssues(a, chartXml, part, at, vals) {
+	const issues = [];
+	const rels = a.zip.readText('word/_rels/document.xml.rels') || '';
+	const doc = a.zip.readText('word/document.xml') || '';
+	const target = part.replace(/^word\//, '');
+	const rel = (rels.match(/<Relationship\b[^>]*>/g) || [])
+		.find((r) => r.includes(`Target="${target}"`));
+	const rid = rel && (rel.match(/Id="([^"]+)"/) || [])[1];
+	if (!rid) return [`${at} slice 模式找不到 ${target} 的文档关系`];
+	const para = (doc.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [])
+		.find((p) => p.includes(`r:id="${rid}"`)) || '';
+	if (!para) return [`${at} slice 模式找不到图表所在段落（线条会漂走）`];
+	const leaders = (para.match(/<wp:anchor\b[\s\S]*?<\/wp:anchor>/g) || [])
+		.filter((s) => /name="引导线 \d+"/.test(s));
+	const total = vals.reduce((s, v) => s + Math.max(v, 0), 0) || 1;
+	const crowded = new Set();
+	vals.forEach((v, i) => { if (v / total < 0.10) crowded.add(i); });
+	const dpt = new Map();
+	for (const b of chartXml.match(/<c:dPt>[\s\S]*?<\/c:dPt>/g) || []) {
+		const i = (b.match(/<c:idx val="(\d+)"\/>/) || [])[1];
+		const c = (b.match(/<a:srgbClr val="([0-9A-Fa-f]{6})"/) || [])[1];
+		if (i !== undefined && c) dpt.set(+i, c.toUpperCase());
+	}
+	const want = [...crowded].map((i) => dpt.get(i)).filter(Boolean).sort();
+	if (leaders.length !== crowded.size)
+		issues.push(`${at} 单色引导线 ${leaders.length} 条 ≠ 拥挤扇区 ${crowded.size} 个`);
+	if (leaders.some((s) => /<a:gradFill/.test(s)))
+		issues.push(`${at} 单色引导线里出现 gradFill（WPS 会把一条线染成多色）`);
+	if (leaders.some((s) => !/<a:custGeom>[\s\S]*?<a:path\b/.test(s)))
+		issues.push(`${at} 引导线不是可编辑的 a:custGeom 折线形状`);
+	if (leaders.some((s) => (s.match(/<a:lnTo>/g) || []).length < 1))
+		issues.push(`${at} 引导线缺折线路径点（起点落不到扇区外缘）`);
+	const got = leaders
+		.map((s) => (s.match(/<a:ln\b[^>]*><a:solidFill><a:srgbClr val="([0-9A-Fa-f]{6})"\/><\/a:solidFill>/) || [])[1])
+		.filter(Boolean).map((c) => c.toUpperCase());
+	if (got.length !== leaders.length)
+		issues.push(`${at} 有引导线缺单个 solidFill 纯色（${got.length}/${leaders.length}）`);
+	if (want.length === crowded.size && JSON.stringify([...got].sort()) !== JSON.stringify(want))
+		issues.push(`${at} 引导线颜色与拥挤扇区色不符（${got.join(',')} vs ${want.join(',')}）`);
+	return issues;
+}
+
+function chartLabelLayoutOf(a) {
+	const issues = [];
+	const names = a.zip.names
+		.filter((n) => /^word\/charts\/chart\d+\.xml$/.test(n))
+		.sort((p, q) => +p.match(/chart(\d+)/)[1] - +q.match(/chart(\d+)/)[1]);
+	for (const name of names) {
+		const x = a.zip.readText(name) || "";
+		const at = `图表${name.match(/chart(\d+)/)[1]}`;
+		const isPie = /<c:(?:pieChart|pie3DChart|doughnutChart)>/.test(x);
+		if (!isPie) {
+			if (/<c:showLeaderLines val="1"\/>|<c:leaderLines>/.test(x))
+				issues.push(`${at} 非饼族仍写 showLeaderLines / leaderLines`);
+			continue;
+		}
+		const cache = (x.match(/<c:val>[\s\S]*?<\/c:val>/) || [""])[0];
+		const vals = [...cache.matchAll(/<c:v>(-?[\d.]+)<\/c:v>/g)].map((m) => +m[1]);
+		if (!vals.length) continue;
+		if (!/<c:dLblPos val="outEnd"\/>/.test(x))
+			issues.push(`${at} 饼族标签非 dLblPos=outEnd`);
+		const blocks = x.match(/<c:dLbl>[\s\S]*?<\/c:dLbl>/g) || [];
+		if (blocks.length && blocks.length !== vals.length)
+			issues.push(`${at} 逐点 c:dLbl ${blocks.length} ≠ 扇区 ${vals.length}`);
+		if (/<c:numFmt formatCode="[^"]*%/.test(x) &&
+		    /<c:showPercent val="1"\/>/.test(x) && /<c:showVal val="1"\/>/.test(x))
+			issues.push(`${at} % 格式下 showVal 与 showPercent 同开（数字重复）`);
+		// Two legal colouring modes. `CT_DLbl` has NO leaderLines child in
+		// ECMA-376, so native colour is series-level only (one a:ln for all):
+		//   native — hard-edged gradient bands on that single a:ln;
+		//   slice  — native lines OFF, one editable solid-colour shape per
+		//            crowded wedge, anchored to the chart's own paragraph.
+		// WPS maps a:gradFill onto EACH line's bounding box, so the native
+		// mode paints every line with every band; slice is the only way to
+		// get "one line = one pure colour matching its wedge".
+		const nLine = (x.match(/<c:leaderLines>/g) || []).length;
+		if (blocks.some((b) => /<c:leaderLines>/.test(b)))
+			issues.push(`${at} 逐点 c:dLbl 内写了非法 leaderLines（WPS 会整块丢弃）`);
+		// FIXED RING STANDARD, keyed on c:holeSize (see references/chart.md):
+		//   粗环 hole < 70  — slice: native leaders off, one solid-colour
+		//     editable polyline per crowded wedge starting at the outer edge.
+		//   细环 hole >= 70 — native leaders on (they start at the MIDDLE of
+		//     the ring band), one neutral colour, no gradient, no shapes.
+		const holeM = x.match(/<c:holeSize val="(\d+)"\/>/);
+		const isRing = /<c:doughnutChart>/.test(x);
+		const thickRing = isRing && holeM && +holeM[1] < 70;
+		const thinRing = isRing && holeM && +holeM[1] >= 70;
+		if (isRing && !holeM)
+			issues.push(`${at} 环形图缺 c:holeSize，无法判定粗环/细环标准`);
+		if (thickRing && !/<c:showLeaderLines val="0"\/>/.test(x))
+			issues.push(`${at} 粗环图必须走 slice 标准（外缘出发的逐线单色折线），不得用原生色带引导线`);
+		if (thinRing) {
+			if (!/<c:showLeaderLines val="1"\/>/.test(x) || nLine !== 1)
+				issues.push(`${at} 细环图必须保留原生引导线（环带中线起）且系列级恰 1 处`);
+			if (/<a:gradFill/.test(x))
+				issues.push(`${at} 细环图引导线不得用渐变色带（会被 WPS 染成彩色）`);
+			const solid = (x.match(/<c:leaderLines>[\s\S]*?<a:solidFill><a:srgbClr val="([0-9A-Fa-f]{6})"\/>/) || [])[1];
+			if (!solid)
+				issues.push(`${at} 细环图引导线缺统一 solidFill 中性色`);
+			else {
+				const p = [0, 2, 4].map((i) => parseInt(solid.substr(i, 2), 16));
+				if (Math.max(...p) - Math.min(...p) > 24)
+					issues.push(`${at} 细环图引导线 ${solid} 是彩色，必须改中性灰`);
+			}
+			const doc = a.zip.readText('word/document.xml') || '';
+			const rels = a.zip.readText('word/_rels/document.xml.rels') || '';
+			const target = name.replace(/^word\//, '');
+			const rid = ((rels.match(/<Relationship\b[^>]*>/g) || [])
+				.find((r) => r.includes(`Target="${target}"`)) || '').match(/Id="([^"]+)"/);
+			const para = rid ? ((doc.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [])
+				.find((p2) => p2.includes(`r:id="${rid[1]}"`)) || '') : '';
+			if (/name="引导线 \d+"/.test(para))
+				issues.push(`${at} 细环图不得用 slice 外缘折线（应与粗环有区别）`);
+		}
+		if (/<c:showLeaderLines val="0"\/>/.test(x)) {
+			if (nLine) issues.push(`${at} slice 模式不得保留系列级 c:leaderLines（实际 ${nLine}）`);
+			issues.push(...sliceLeaderIssues(a, x, name, at, vals));
+		} else {
+			if (nLine !== 1) issues.push(`${at} 系列级引导线应恰为 1 处，实际 ${nLine}`);
+			if (nLine === 1 && !/<a:gradFill[\s\S]*?<a:gsLst>|<a:solidFill>/.test(x))
+				issues.push(`${at} 系列级引导线缺彩色定义（gradFill 色带或 solidFill）`);
+		}
+		const byIdx = new Map();
+		for (const b of blocks) {
+			const m = b.match(/<c:idx val="(\d+)"\/>/);
+			const c = b.match(/<c:x val="(-?[\d.]+)"\/><c:y val="(-?[\d.]+)"\/>/);
+			if (m && c) byIdx.set(+m[1], [+c[1], +c[2]]);
+		}
+		const coords = [...byIdx.values()];
+		if (!coords.length) continue;               // small ring: renderer's outEnd
+		if (coords.length !== vals.length)
+			issues.push(`${at} 手动坐标 ${coords.length} ≠ 扇区 ${vals.length}`);
+		// Wedge geometry: OOXML firstSliceAng runs clockwise from 12 o'clock,
+		// so screen x ∝ sin(mid) and screen y ∝ -cos(mid).
+		const total = vals.reduce((s, v) => s + Math.max(v, 0), 0) || 1;
+		let acc = +((x.match(/<c:firstSliceAng val="(\d+)"\/>/) || [0, 0])[1]);
+		const mids = vals.map((v) => {
+			const m = (acc + (v / total) * 180) * Math.PI / 180;
+			acc += (v / total) * 360;
+			return m;
+		});
+		const order = [...mids.keys()].sort((i, j) => Math.cos(mids[j]) - Math.cos(mids[i]));
+		const mode = (x.match(/<c:xMode val="(\w+)"\/>/) || [0, "edge"])[1];
+		if (mode === "factor") {
+			// Two-sided doughnut layout (auto_label_offsets). x/y are offsets
+			// from the label's default position, so a NEGATIVE x is required
+			// on the left, y stays ~0, and the renderer owns vertical order.
+			// |x| <= 0.25 is the short-leader cap: WPS render sweeps showed
+			// -0.35/-0.45 produce needlessly long horizontal segments, while
+			// -0.10 puts the top-left callouts back on the ring.
+			if (coords.some((c) => Math.abs(c[0]) > 0.25 || Math.abs(c[1]) > 0.15))
+				issues.push(`${at} factor 偏移超短线上限（|x|≤0.25, |y|≤0.15，引导线会过长）`);
+			// "Only crowded slices get a leader line": WPS draws a line only
+			// when |x| exceeds the calm offset (0.10); 0.13+ was measured to
+			// spawn extra lines on an uncrowded wedge. Recompute the crowd set
+			// from the cached values and check it point by point.
+			const CALM = 0.10;
+			const crowded = new Set();
+			vals.forEach((v, i) => { if (v / total < 0.10) crowded.add(i); });
+			const xs = [...new Set(coords.map((c) => c[0]))];
+			if (!xs.some((v) => v < 0) || !xs.some((v) => v > 0))
+				issues.push(`${at} 左右分流 x 未同时含正负，实际 ${xs.join(",")}`);
+			const outer = [...new Set([...byIdx.values()]
+				.filter((c) => Math.abs(c[0]) > CALM + 1e-6).map((c) => c[0]))];
+			if (outer.length > 2 || outer.some((v) => Math.abs(v + 0.20) > 1e-4 && Math.abs(v - 0.15) > 1e-4))
+				issues.push(`${at} 外置列偏移非 -0.20/+0.15（${outer.join(",")}）`);
+			for (const [i, c] of byIdx) {
+				const right = Math.sin(mids[i]) >= 0;
+				if ((c[0] > 0) !== right)
+					issues.push(`${at} 扇区${i} 被分到错误的一侧（引导线会横穿环）`);
+				if (crowded.has(i) !== (Math.abs(c[0]) > CALM + 1e-6))
+					issues.push(`${at} 扇区${i} 违反按需引导线规则（拥挤=${crowded.has(i)}, x=${c[0]}）`);
+				if (Math.abs(c[0]) <= CALM + 1e-6 && Math.abs(Math.abs(c[0]) - CALM) > 1e-4)
+					issues.push(`${at} 扇区${i} 贴边偏移应为 ±0.10，实际 ${c[0]}`);
+			}
+			const nudged = [...byIdx].filter(([, c]) => c[1] !== 0);
+			if (nudged.length > 2 || nudged.some(([i]) => !crowded.has(i)) ||
+			    (nudged.length && byIdx.get(order[0])?.[1] >= 0))
+				issues.push(`${at} 顶部微推不符合垂直均布规则`);
+		} else {
+			// Legacy single right-hand column: absolute plot fractions.
+			if (coords.some((c) => c[0] < 0 || c[0] > 1 || c[1] < 0 || c[1] > 1))
+				issues.push(`${at} manualLayout 坐标越出 [0,1]`);
+			if (new Set(coords.map((c) => c[0])).size !== 1)
+				issues.push(`${at} 标签列 x 不唯一`);
+			const ys = coords.map((c) => c[1]).sort((p, q) => p - q);
+			const gaps = ys.slice(1).map((v, i) => +(v - ys[i]).toFixed(3));
+			if (gaps.some((g) => g <= 0) || new Set(gaps).size !== 1)
+				issues.push(`${at} 单列 y 非等距（${gaps.join(",")}）`);
+			const seq = order.map((i) => (byIdx.get(i) || [0, NaN])[1]);
+			if (seq.some((v, i) => !Number.isFinite(v) || (i && v <= seq[i - 1])))
+				issues.push(`${at} 标签 y 顺序与扇区垂直位置不一致（顺序被 sin/水平坐标打乱）`);
+		}
+	}
+	return issues;
 }
 
 function countCmp(actual, spec) {
@@ -391,9 +732,18 @@ function evalAssertion(a, spec) {
 				return `partExists ${spec.name}`;
 			case "pageSize":
 				return `pageSize ${spec.w ?? "?"}×${spec.h ?? "?"}${spec.orient ? ` ${spec.orient}` : ""}`;
+			case "scriptText":
+				return `scriptText ${spec.regex ? `/${spec.regex}/` : JSON.stringify(spec.text)} as ${spec.script || "superscript"}${scope}`;
+			case "dataBarLayout":
+				return `dataBarLayout${spec.tableIndex !== undefined ? ` [表${spec.tableIndex}]` : " [全部表]"}`;
+			case "chartLabelLayout":
+				return "chartLabelLayout [全部图表]";
+			case "superscriptCount":
+			case "subscriptCount":
 			case "sectionCount":
 			case "paragraphCount":
 			case "tableCount":
+			case "chartCount":
 			case "imageCount": {
 				const bits = [];
 				if (spec.eq !== undefined) bits.push(`= ${spec.eq}`);
@@ -429,6 +779,52 @@ function evalAssertion(a, spec) {
 		case "imageCount": {
 			const r = countCmp(a.imageCount, spec);
 			return { label: label(), pass: r.pass, detail: `actual ${a.imageCount}, expected ${r.want}` };
+		}
+		case "chartCount": {
+			const r = countCmp(a.chartCount, spec);
+			return { label: label(), pass: r.pass, detail: `actual ${a.chartCount}, expected ${r.want}` };
+		}
+		case "superscriptCount":
+		case "subscriptCount": {
+			const kind = t === "superscriptCount" ? "superscript" : "subscript";
+			const s = scriptOf(a, kind, spec.scope);
+			const r = countCmp(s.runs, spec);
+			return { label: label(), pass: r.pass, detail: `actual ${s.runs} run(s), expected ${r.want}` };
+		}
+		case "dataBarLayout": {
+			const issues = dataBarLayoutOf(a, spec.tableIndex);
+			const want = spec.eq !== undefined ? spec.eq : 0;
+			return {
+				label: label(),
+				pass: issues.length === want,
+				detail: issues.length
+					? `${issues.length} 项不符（期望 ${want}）：${issues.slice(0, 6).join("; ")}${issues.length > 6 ? "; …" : ""}`
+					: "全部表符合强制版式标准（网格/行高/垂直居中/边距/段距/画布基线/字号/列对齐）"
+			};
+		}
+		case "chartLabelLayout": {
+			const issues = chartLabelLayoutOf(a);
+			const want = spec.eq !== undefined ? spec.eq : 0;
+			return {
+				label: label(),
+				pass: issues.length === want,
+				detail: issues.length
+					? `${issues.length} 项不符（期望 ${want}）：${issues.slice(0, 6).join("; ")}${issues.length > 6 ? "; …" : ""}`
+					: "全部图表符合标签版式标准（饼族 outEnd / 逐点数量 / factor 按需引导线：拥挤扇区才外置且 |x|≤0.25、不挤的贴边，或 edge 单列坐标 [0,1] 等距且按 −cos 排序 / 无重复数字 / 粗环 slice 外缘逐线单色折线、细环原生中线起统一中性灰、其它色带模式系列级恰 1 处）"
+			};
+		}
+		case "scriptText": {
+			const kind = spec.script === "subscript" ? "subscript" : "superscript";
+			const s = scriptOf(a, kind, spec.scope);
+			const test = (txt) => (spec.regex ? new RegExp(spec.regex).test(txt) : txt.includes(spec.text ?? ""));
+			const hit = s.texts.filter(test).length;
+			const r = countCmp(hit, spec);
+			const sample = s.texts.slice(0, 6).map((x) => JSON.stringify(x)).join(", ");
+			return {
+				label: label(),
+				pass: r.pass,
+				detail: `actual ${hit} ${kind} run(s) containing it, expected ${r.want}${s.texts.length ? ` — ${kind} runs: ${sample}${s.texts.length > 6 ? ", …" : ""}` : " — no such run at all"}`
+			};
 		}
 		case "contains":
 		case "notContains": {
@@ -666,6 +1062,39 @@ if (/\.json$/i.test(targetAbs)) {
 		process.exit(1);
 	}
 }
+// A config that silently verifies nothing is worse than a failing one: it
+// reports exit 0, the caller believes the artifact was checked, and the real
+// defect ships. Every path that would end with zero assertions is refused here
+// instead — misspelt top-level key, non-array `assert`, empty array, or a
+// config that declares neither assertions nor a baseline.
+const CONFIG_KEYS = ["file", "baseline", "assert"];
+if (config) {
+	if (Array.isArray(config)) {
+		console.error('verify: config must be an object, not an array — did you mean {"assert": [...]}?');
+		process.exit(1);
+	}
+	const unknown = Object.keys(config).filter((k) => !CONFIG_KEYS.includes(k));
+	if (unknown.length) {
+		const hint = unknown.includes("assertions")
+			? '  hint: the assertion array is named "assert", not "assertions".'
+			: "";
+		console.error(`verify: unknown config key(s) ${unknown.map((k) => `"${k}"`).join(", ")} — allowed: ${CONFIG_KEYS.join(", ")}${hint ? `\n${hint}` : ""}`);
+		process.exit(1);
+	}
+	if ("assert" in config && !Array.isArray(config.assert)) {
+		console.error(`verify: "assert" must be an array of assertion objects, got ${typeof config.assert}`);
+		process.exit(1);
+	}
+	if (Array.isArray(config.assert) && config.assert.length === 0) {
+		console.error('verify: "assert" is empty — this config would verify nothing and pass vacuously');
+		process.exit(1);
+	}
+	if (!config.assert && !config.baseline) {
+		console.error('verify: config declares neither "assert" nor "baseline" — nothing would be checked');
+		process.exit(1);
+	}
+}
+
 const baseDir = config ? dirname(targetAbs) : process.cwd();
 const fileAbs = config && config.file ? (isAbsolute(config.file) ? config.file : resolve(baseDir, config.file)) : targetAbs;
 const baselineRel = diffFlag || (config && config.baseline) || null;

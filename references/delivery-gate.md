@@ -55,7 +55,7 @@ anchors.
 
 ### 断言类型清单
 
-- **counts** — `sectionCount` / `paragraphCount` / `tableCount` / `imageCount`，配 `eq` / `ne` / `min` / `max`
+- **counts** — `sectionCount` / `paragraphCount` / `tableCount` / `imageCount` / `chartCount`（`word/charts/chartN.xml` 部件数），配 `eq` / `ne` / `min` / `max`
 - **presence** — `contains` / `notContains` / `textMatches`，作用域 `body` | `header` | `footer` | `all`
 - **parts** — `headerText` / `footerText`，配 `regex` / `equals` / `index`
 - **fields** — `hasField` / `noField`
@@ -63,6 +63,19 @@ anchors.
 - **setup** — `pageSize` / `partExists`
 - **styles** — `styleExists` / `styleMissing`，按 `styleId` 或 `name`
 - **metadata** — `author` / `title`
+- **script** — `superscriptCount` / `subscriptCount`（按 **run** 计数，配 `eq` / `ne` / `min` / `max`；用 `min` 断言"至少 N 处"，别用 `eq`——一个可见 `[5]` 在碎片化文档里可能被切成 3 个 run）、`scriptText`（`{ "text": "[5]", "script": "superscript", "eq": 1 }`，按名字断言，比数数稳）。均支持 `scope`（`body` / `header` / `footer` / `all`）。决策与规范见 [`inline-scripts.md`](inline-scripts.md)。
+- **layout** — `dataBarLayout`（`{ "type": "dataBarLayout" }` 审全部表，或加 `"tableIndex": 0` 只审一张）。逐项核对 `tblGrid` / `tblW` / `tcW` / `408/exact` 行高 / `vAlign=center` / `tblCellMar` / 段落间距 / `fixed` 布局 / 每格 `w:jc` / 画布 run 的 `w:position="-2"` / 文字 run 的 `sz=21`（标题 `23`），问题数必须等于 `eq`（默认 0）。任何问卷式数据条表格交付时都要声明这条断言；只破坏 run 级居中而几何仍正确时也必须 FAIL。
+- **chart layout** — `chartLabelLayout`（`{ "type": "chartLabelLayout" }` 审全部 `word/charts/chartN.xml`）。逐图核对：饼族 `dLblPos=outEnd`、逐点 `c:dLbl` 数 = 扇区数、`%` 格式下 `showVal` 与 `showPercent` 不同开、`showLeaderLines` / `leaderLines` 只在饼族出现、**系列级 `c:leaderLines` 恰 1 处且带彩色定义（`gradFill` 色带或 `solidFill`）、逐点块内不得写非法 `leaderLines`**（`leaderLines: "slice"` 例外：见下方 slice 分支）；再按 `xMode` 分支：`factor`（环形按需引导线）检查 **短线硬上限 `|x| ≤ 0.25`** 与 `|y| ≤ 0.15`、x 落在 `{±0.10, -0.20, +0.15}` 且正负都有、每个扇区的 x 符号与 `sin(中点角)` 一致（防引导线横穿环）、**按缓存值复算拥挤集合（`v/total < 0.10`）并核对只有拥挤点 `|x|>0.10` 外置带线、不挤点贴边 `|x|=0.10`**、外置偏移只能是 `-0.20/+0.15`、顶部微推 ≤2 且只作用于拥挤点、最顶部为负；`edge`（单列）检查坐标 ∈ [0,1]、x 唯一、y 等距且顺序按 `−cos(中点角)`。问题数必须等于 `eq`（默认 0）。**任何含饼 / 环形 / 三维饼图的交付都要声明这条断言**；**环形图固化标准按 `c:holeSize` 强制**（缺 `holeSize` 即 FAIL）：粗环 `<70` 必须 `showLeaderLines=0` 且无系列级块（改由 slice 折线承担）；细环 `≥70` 必须 `showLeaderLines=1`、系列级恰 1 处、单一 `solidFill` 中性灰（各通道差 ≤24，禁 `gradFill` 与彩色）、且图表段落内不得出现 `name="引导线 N"` 形状 —— 即细环从环带中线起的原生灰线，与粗环外缘彩色折线明确区分。**slice 分支**（图表写 `<c:showLeaderLines val="0"/>`）：系列级 `c:leaderLines` 必须为 0；图表所在 `<w:p>` 内 `name="引导线 N"` 的 `wp:anchor` 数 = 按缓存值复算的拥挤扇区数；每条是 `a:custGeom` 折线（有 `lnTo`）、单一 `solidFill`、无 `gradFill`、非 `prstGeom="line"`；折线颜色多重集 = 拥挤扇区 `c:dPt` 色。标签"看着歪"、引导线过长/交叉/一条线被染成多色/端点落在环带中间或相邻扇区、但 XML 过 XSD 时必须 FAIL。标准见 [chart.md](chart.md)。
+
+**Data-bar tables have a geometry gate.** Schema-valid does not mean the grid
+matches the reference: an in-cell data bar can sit in an equal-width table with
+`atLeast` row heights and inherited paragraph spacing and still pass every XSD
+check, while the rendered column edges and text baselines are visibly off.
+After any `dataBar` / `dataBarTable` run, walk `word/document.xml` for the seven
+checks in [data-bar.md](data-bar.md) (`tblGrid` vs `tblW`, `tcW`, uniform
+`408/exact`, `vAlign=center`, `tblCellMar`, cell `spacing`, rendered height),
+then compare the rendered column/row edges against the reference. Do not
+hand off a data-bar table on the strength of `validate.py` alone.
 
 Check styles by `name`, not `styleId`: a writer may serialize ids as opaque
 numbers (`2`, `10`, …) — this skill's own `apply` does — so the id is not a

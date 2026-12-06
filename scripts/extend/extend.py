@@ -2,8 +2,16 @@
 
 `apply` (the Node engine) owns structure and content. This CLI owns the
 features it deliberately doesn't write: section breaks, field-driven lists
-(TOC / figure list / index), note parts, watermarks, page decoration,
-drawings, charts, embedded objects, custom XML.
+(TOC / figure list / index), note parts, page decoration, images, content
+controls, cover pages, citations, custom document properties.
+
+Standard-edition operations (anything else reports which edition has it):
+    bookmark · cover · customProps · dropCap · endnote · field · footnote
+    image · nestedTable · pageBackground · pageProperty · sdt · sectionBreak
+    source · toc · xe · chart · dataBar · dataBarTable
+
+PRO-only (this file is the standard edition — `git checkout pro` for these):
+    watermark · drawing · canvas · smartArt · embedded OLE objects
 
 Usage:
     python extend.py config.json
@@ -19,18 +27,12 @@ Config shape:
          "to": {"afterText": "2.4"}},
         {"op": "sectionBreak", "at": {"afterText": "第二章"}, "kind": "nextPage",
          "columns": [2, 425, true]},
-        {"op": "watermark", "header": 1, "text": "内部资料", "color": "C8C8C8"},
         {"op": "toc", "at": {"afterText": "目录"}, "levels": "1-3"},
         {"op": "footnote", "at": {"afterText": "脚注在此"}, "text": "脚注正文"},
-        {"op": "smartArt", "at": {"afterText": "⟦图形落点⟧"}, "kind": "process",
-         "nodes": ["需求", "设计", "实现", "验收"], "width": 14},
-        {"op": "drawing", "at": {"afterText": "⟦图形落点⟧"}, "textBox": true,
-         "paragraphs": [{"text": "标题", "size": 22, "bold": true},
-                        {"text": "正文", "size": 18}],
-         "width": 10, "height": 2.4},
-        {"op": "canvas", "at": {"afterText": "⟦图形落点⟧"}, "width": 11, "height": 3,
-         "children": [{"x": 0.2, "y": 0.2, "text": "A"},
-                      {"x": 4.0, "y": 1.5, "text": "B"}]}
+        {"op": "image", "at": {"afterText": "⟦图 1⟧"}, "path": "fig.png",
+         "width": 12},
+        {"op": "sdt", "at": {"afterText": "摘要"}, "text": "受控正文",
+         "alias": "摘要"}
       ]
     }
 
@@ -56,6 +58,7 @@ import sys
 from lxml import etree
 
 from _common import (IGNORABLE_PREFIXES, NS, PPR_ORDER, RPR_ORDER, SECTPR_ORDER,
+                     TBLPR_ORDER, TCPR_ORDER, TRPR_ORDER,
                      DocxPackage, W, ensure_root_declarations, esc, insert_ordered,
                      local, para_text)
 import capabilities as cap
@@ -721,32 +724,345 @@ def op_image(pkg, root, spec):
     return "picture inserted (inline)"
 
 
+def _scale_numeric(rows, factor):
+    """Multiply every numeric cell by `factor`, leaving labels untouched."""
+    out = []
+    for row in rows:
+        out.append([v * factor
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)
+                    else v for v in row])
+    return out
+
+
+_LABEL_KEY_ALIASES = {
+    "numfmt": "numFmt", "numberformat": "numFmt", "format": "numFmt",
+    "showval": "show_val", "showvalue": "show_val",
+    "showcatname": "show_cat_name", "showcategory": "show_cat_name",
+    "showpercent": "show_percent", "showsername": "show_ser_name",
+    "showlegendkey": "show_legend_key",
+    "pos": "position", "labelpos": "position", "labelposition": "position",
+    "leaderlines": "leader_lines", "leaderline": "leader_lines",
+    "leadercolor": "leader_color", "leaderlinescolor": "leader_color",
+    "leadercalibration": "leader_calibration",
+}
+
+
+def _norm_labels(raw):
+    """Accept camelCase, snake_case and a few synonyms for label options.
+
+    Labels are the part callers fiddle with most, and a silently ignored
+    `labelPos` looks identical to "the feature does not work".
+    """
+    if not raw:
+        return {}
+    out = {}
+    for key, val in raw.items():
+        k = str(key)
+        if k in _LABEL_KEY_ALIASES:
+            k = _LABEL_KEY_ALIASES[k]
+        elif k.replace("_", "").lower() in _LABEL_KEY_ALIASES:
+            k = _LABEL_KEY_ALIASES[k.replace("_", "").lower()]
+        out[k] = val
+    return out
+
+
 def op_chart(pkg, root, spec):
-    """Chart part + workbook data source + the drawing that references it."""
+    """Chart part + workbook data source + the drawing that references it.
+
+    The workbook is not decoration: `c:externalData` points at it, so
+    "编辑数据" opens it and the chart stays editable. The cell addresses in
+    `c:cat` / `c:val` are derived from `categories` / `series` and must match
+    the sheet laid out by `rows` — a mismatch shows a chart whose numbers
+    change the moment the user touches "编辑数据".
+
+    Percentage values: a `%` format code divides by 100 on display, so 71.43
+    renders as 7143.00%. When the caller supplies values on a 0–100 scale and
+    asks for a `%` format, the values are scaled down once here (and in the
+    embedded sheet, so the two stay in agreement). Pass `percent: false` to
+    keep raw fractions.
+    """
+    fam = cap.normalize_chart_kind(spec.get("kind", "bar"))
     anchor = resolve_anchor(root, spec.get("at"))
-    chart_name = spec.get("name", "chart1")
+    categories = spec.get("categories")
+    series = spec.get("series")
+    rows = spec.get("rows")
+    if not isinstance(categories, list) or not categories:
+        raise RuntimeError("chart needs a non-empty `categories` list")
+    if not isinstance(series, list) or not series:
+        raise RuntimeError("chart needs a non-empty `series` list")
+    for i, s in enumerate(series):
+        if not isinstance(s, dict) or "values" not in s:
+            raise RuntimeError("series[%d] needs `values`" % i)
+        if len(s["values"]) != len(categories):
+            raise RuntimeError(
+                "series[%d] has %d values but there are %d categories — "
+                "every series must be as long as `categories`"
+                % (i, len(s["values"]), len(categories)))
+        s.setdefault("name", "系列%d" % (i + 1))
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError(
+            "chart needs `rows` — the sheet behind \"编辑数据\"; "
+            "row 1 = headers (first cell + one per series), "
+            "then one row per category")
+
+    opts_plot_area = None
+    labels = _norm_labels(spec.get("labels"))
+    # A pie/doughnut read out of the ring needs the category name next to the
+    # value, otherwise the callout is a bare percentage pointing at a colour
+    # nobody can name. Defaulting it here keeps callers from having to know
+    # that rule; an explicit `showCatName: false` still wins.
+    if fam in cap.PIE_LABEL_FAMILIES:
+        labels.setdefault("show_val", 1)
+        labels.setdefault("show_cat_name", 1)
+        labels.setdefault("separator", ": ")
+        labels.setdefault("position", "outEnd")
+        # Callouts get coordinates rather than a position hint: the renderers
+        # do not de-collide them, and a ring of 11 slices is exactly where
+        # that fails. `pie3d` is in this family on purpose — its
+        # `c:pie3DChart` takes the same dLblPos / dLbl / leaderLines as
+        # `c:pieChart`, and WPS's unlabelled fallback puts the text visibly
+        # off the wedge.
+        #
+        # Small SOLID pies stay on the renderer's `outEnd` layout: there is
+        # room around every wedge, so a label belongs next to its own wedge
+        # (four-variant WPS comparison in references/chart.md).
+        # `autoLabelLayout` / `singleColumnLabels: false` are explicit escape
+        # hatches for that renderer layout; `singleColumnLabels: true` forces
+        # the legacy one-column layout.
+        #
+        # Doughnuts take the two-sided `factor` layout: the hole lets leader
+        # lines run to the nearest side, so no line crosses the ring and each
+        # horizontal segment stays short. Solid pies with more than
+        # LABEL_RING_FIT_MAX slices keep the single right column — WPS omits
+        # leader lines that would have to cross a solid pie body.
+        force_col = spec.get("singleColumnLabels") is True
+        manual_off = (bool(spec.get("autoLabelLayout"))
+                      or spec.get("singleColumnLabels") is False
+                      or (fam in ("pie", "pie3d")
+                          and len(categories) <= cap.LABEL_RING_FIT_MAX
+                          and not force_col))
+        first_ang = float(spec.get("firstSliceAng")
+                          or spec.get("first_slice_ang") or 0)
+        if not labels.get("positions") and not manual_off:
+            if fam == "doughnut" and not force_col:
+                labels["positions"] = cap.auto_label_offsets(
+                    series[0]["values"], first_ang,
+                    float(labels.get("size") or 9.0))
+            else:
+                aspect = (float(spec.get("width", 11.0))
+                          / max(float(spec.get("height", 5.5)), 0.1))
+                labels["positions"] = cap.auto_label_positions(
+                    series[0]["values"], first_ang, None, aspect,
+                    single_column=True)
+    axis_opts = spec.get("valAxis") or spec.get("val_axis") or {}
+    # A percentStacked plot normalises to 100% for its geometry but leaves the
+    # cached `c:val` and the data labels showing the raw magnitudes — WPS drew
+    # 1,280 / 860 / 420 on a 0–100% axis. Normalising the values once here makes
+    # the label, the cache and the embedded sheet agree.
+    grouping = str(spec.get("grouping", "")).lower().replace("_", "")
+    normalized = False
+    if grouping == "percentstacked":
+        n = len(categories)
+        totals = [sum(float(s["values"][i]) for s in series) or 1.0
+                  for i in range(n)]
+        series = [dict(s, values=[round(float(s["values"][i]) / totals[i], 6)
+                                  for i in range(n)]) for s in series]
+        if len(rows[0]) == len(series) + 1:
+            out = [rows[0]]
+            for r in rows[1:]:
+                vals = [float(v) for v in r[1:]]
+                t = sum(vals) or 1.0
+                out.append([r[0]] + [round(v / t, 6) for v in vals])
+            rows = out
+        labels.setdefault("numFmt", "0.0%")
+        normalized = True
+    fmt = labels.get("numFmt") or axis_opts.get("numFmt") or ""
+    percent = spec.get("percent")
+    scaled = False
+    if percent is None and "%" in str(fmt):
+        nums = [abs(float(v)) for s in series for v in s["values"]
+                if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        percent = bool(nums) and max(nums) > 1
+    if normalized:
+        # Values are already fractions; dividing again would read 0.28 as 0.28%.
+        percent = False
+    if percent:
+        series = [dict(s, values=[(v / 100.0 if isinstance(v, (int, float))
+                                   and not isinstance(v, bool) else v)
+                                  for v in s["values"]]) for s in series]
+        rows = _scale_numeric(rows, 0.01)
+        scaled = True
+        if not fmt:
+            labels = dict(labels, numFmt="0.00%")
+            fmt = "0.00%"
+
+    # Auto-number when the default name is taken: two charts in one document
+    # would otherwise overwrite each other's part.
+    chart_name = spec.get("name")
+    if not chart_name:
+        n = 1
+        while pkg.has("word/charts/chart%d.xml" % n):
+            n += 1
+        chart_name = "chart%d" % n
     chart_part = "word/charts/%s.xml" % chart_name
     chart_rels_part = "word/charts/_rels/%s.xml.rels" % chart_name
     book = "word/embeddings/%s-data.xlsx" % chart_name
 
-    pkg.write(book, cap.minimal_xlsx(spec["rows"]))
+    pkg.write(book, cap.minimal_xlsx(rows))
     pkg.add_content_type_override(book, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     data_rid = pkg.add_relationship(chart_rels_part if pkg.has(chart_rels_part)
                                     else _seed_chart_rels(pkg, chart_rels_part),
                                     cap.CHART_COLOR_REL,
                                     "/" + book)
+    opts = {k: v for k, v in spec.items()
+            if k in ("legend", "colors", "gradient", "alpha", "data_table",
+                     "gap_width", "overlap", "hole_size", "first_slice_ang",
+                     "radar_style", "grouping", "smooth", "val_axis",
+                     "cat_axis", "title_size", "scatter_style", "bubble_scale",
+                     "of_pie_type", "split_type", "split_pos",
+                     "second_pie_size", "hi_low_lines", "up_down_bars",
+                     "gap_depth", "shape", "wireframe", "view3d", "trendline",
+                     "err_bars", "marker_symbol", "marker_size", "x_values",
+                     "sizes", "combo")}
+    if labels:
+        opts["labels"] = labels
+    if opts_plot_area:
+        opts["plot_area"] = opts_plot_area
+    if fam == "stock" and len(series) < 3:
+        raise RuntimeError(
+            "a stock chart needs at least 3 series (open/high/low or "
+            "open/high/low/close); got %d" % len(series))
+    if fam in ("scatter", "bubble"):
+        # The x axis is numeric: `rows` column A holds x, B.. hold y.
+        # Derive the cached x values from that column so the cache, the
+        # chart and "编辑数据" all agree.
+        xv = spec.get("xValues") or spec.get("x_values")
+        if xv is None and len(rows) > 1:
+            xv = [r[0] for r in rows[1:]]
+        if xv:
+            opts["x_values"] = list(xv)
+        if fam == "bubble":
+            if len(series) != 1:
+                raise RuntimeError(
+                    "bubble chart supports one series; use `sizes` for the "
+                    "third dimension")
+            sizes = spec.get("sizes") or series[0].get("sizes")
+            if sizes:
+                if len(sizes) != len(rows) - 1:
+                    raise RuntimeError("bubble `sizes` must match `rows`")
+                opts["sizes"] = list(sizes)
+                if len(rows[0]) < 3:
+                    rows = [list(rows[0]) + ["大小"]] + [
+                        list(r) + [sizes[i]] for i, r in enumerate(rows[1:])]
+                # `minimal_xlsx` is written later; rebuild the payload.
+                pkg.write(book, cap.minimal_xlsx(rows))
+    # JSON uses camelCase elsewhere in this config; accept both spellings.
+    for camel, snake in (("dataTable", "data_table"),
+                         ("gapWidth", "gap_width"),
+                         ("holeSize", "hole_size"),
+                         ("firstSliceAng", "first_slice_ang"),
+                         ("radarStyle", "radar_style"),
+                         ("valAxis", "val_axis"),
+                         ("catAxis", "cat_axis"),
+                         ("titleSize", "title_size"),
+                         ("scatterStyle", "scatter_style"),
+                         ("bubbleScale", "bubble_scale"),
+                         ("ofPieType", "of_pie_type"),
+                         ("splitType", "split_type"),
+                         ("splitPos", "split_pos"),
+                         ("secondPieSize", "second_pie_size"),
+                         ("hiLowLines", "hi_low_lines"),
+                         ("upDownBars", "up_down_bars"),
+                         ("gapDepth", "gap_depth"),
+                         ("markerSymbol", "marker_symbol"),
+                         ("markerSize", "marker_size"),
+                         ("xValues", "x_values"),
+                         ("trendLine", "trendline"),
+                         ("errBars", "err_bars"),
+                         ("view3D", "view3d")):
+        if camel in spec and snake not in opts:
+            opts[snake] = spec[camel]
+    # Fixed ring standard, keyed only on `c:holeSize`: thick rings get one
+    # solid-colour editable polyline per crowded wedge starting at the outer
+    # edge; thin rings keep NATIVE leaders (which start at the middle of the
+    # ring band) in one neutral colour. An explicit `labels.leader_lines`
+    # wins; the old `leaderColor: "slice"` spelling still means "give me the
+    # gradient bands" so existing configs do not silently change appearance.
+    ring_mode = cap.ring_leader_mode(fam, opts.get("hole_size", 55))
+    if ring_mode is not None and "leader_lines" not in labels:
+        if labels.get("leader_color") == "slice":
+            labels["leader_lines"] = cap.LEADER_BAND_MODE
+        else:
+            labels["leader_lines"] = ring_mode
+            if ring_mode == cap.LEADER_NATIVE_MODE:
+                labels.setdefault("leader_color", cap.RING_THIN_LEADER_COLOR)
+        opts["labels"] = labels
+    if scaled and axis_opts:
+        # The axis bounds describe the same scale as the data; leaving
+        # max=80 over values that are now 0.8 would flatten the plot.
+        va = dict(axis_opts)
+        for key in ("max", "min", "majorUnit"):
+            if isinstance(va.get(key), (int, float)) and not isinstance(va.get(key), bool):
+                va[key] = va[key] / 100.0
+        opts["val_axis"] = va
     pkg.write(chart_part, cap.chart_part(
-        spec["categories"], spec["series"], title=spec.get("title", ""),
-        relation_id=data_rid, kind=spec.get("kind", "bar")))
+        categories, series, title=spec.get("title", ""),
+        relation_id=data_rid, kind=fam, opts=opts))
     pkg.add_content_type_override(chart_part, cap.CHART_CT)
     chart_rid = pkg.add_relationship(DOC_RELS, cap.CHART_REL,
                                      chart_part.replace("word/", "", 1))
-    insert_fragment(anchor, cap.chart_reference_run(chart_rid,
-                                                    float(spec.get("width", 11.0)),
-                                                    float(spec.get("height", 5.5)),
-                                                    spec.get("title", "图表")),
-                    spec.get("where", "after"))
-    return "chart inserted (%s + %s)" % (chart_part, book)
+    width_cm = float(spec.get("width", 11.0))
+    height_cm = float(spec.get("height", 5.5))
+    drawing = cap.chart_reference_run(
+        chart_rid, width_cm, height_cm,
+        spec.get("name") or spec.get("title", "图表"))
+    n_shapes = 0
+    if labels.get("leader_lines") == cap.LEADER_SLICE_MODE:
+        # One SOLID-colour line per crowded wedge. WPS cannot colour native
+        # leader lines per point (CT_DLbl has no leaderLines child and the
+        # one series-level a:ln maps a gradient onto EACH line separately),
+        # so the native lines are switched off in chart_part() and replaced
+        # by editable document-level shapes anchored to the same paragraph.
+        if fam not in cap.PIE_LABEL_FAMILIES:
+            raise RuntimeError("leader_lines: 'slice' needs a pie / pie3d / doughnut chart")
+        cx = int(round(width_cm * 360000))
+        cy = int(round(height_cm * 360000))
+        sectprs = find_sectpr(root)
+        col_w = None
+        if sectprs:
+            sp = sectprs[-1]
+            pg = sp.find(W("pgSz"))
+            mar = sp.find(W("pgMar"))
+            if pg is not None and mar is not None:
+                try:
+                    tw = (int(pg.get(W("w"), 0))
+                          - int(mar.get(W("left"), 0))
+                          - int(mar.get(W("right"), 0)))
+                    col_w = max(cx, tw * 635)   # 1 twip = 635 EMU
+                except (TypeError, ValueError):
+                    pass
+        if col_w is None:
+            col_w = max(cx, (11906 - 2880) * 635)   # A4, 2.54 cm margins
+        pal = opts.get("colors") or [
+            cap.PIE_COLORS[i % len(cap.PIE_COLORS)] for i in range(len(categories))]
+        shapes = cap.slice_leader_shapes(
+            series[0]["values"], pal, first_ang,
+            float(labels.get("size") or 9.0), cx / float(cy),
+            labels.get("leader_calibration"))
+        # chart_reference_run() is a whole <w:p>; the shapes must be runs
+        # INSIDE that same paragraph (an anchor positioned relative to the
+        # paragraph is what keeps them aligned when text reflows). Appending
+        # them after the paragraph would make them illegal body children and
+        # WPS silently drops them.
+        drawing = drawing.replace(
+            "</w:p>", cap.slice_leader_runs(shapes, cx, cy, col_w) + "</w:p>", 1)
+        n_shapes = len(shapes)
+    insert_fragment(anchor, drawing, spec.get("where", "after"))
+    return "chart inserted (%s, %s + %s%s%s%s)" % (
+        fam, chart_part, book,
+        ", values normalised to shares for percentStacked" if normalized else "",
+        ", values scaled to fractions for a % format" if scaled else "",
+        ", %d solid-colour leader shapes" % n_shapes if n_shapes else "")
 
 
 def _seed_chart_rels(pkg, path):
@@ -1137,6 +1453,369 @@ def op_cover(pkg, root, spec):
     return "cover page prepended (%d paragraph(s), vAlign=center, titlePg)" % len(nodes)
 
 
+# --------------------------------------------------------------------------
+# In-cell data bars
+# --------------------------------------------------------------------------
+
+def body_tables(root):
+    return [el for el in body_of(root) if el.tag == W("tbl")]
+
+
+def resolve_table(root, at):
+    tables = body_tables(root)
+    if not tables:
+        raise AnchorError("no top-level table in document.xml")
+    idx = int(at.get("tableIndex", at.get("table", 0)))
+    if idx < 0:
+        idx += len(tables)
+    if not (0 <= idx < len(tables)):
+        raise AnchorError("tableIndex %s out of range (0..%d)"
+                          % (idx, len(tables) - 1))
+    return tables[idx]
+
+
+def cell_text(tc):
+    return "".join(t.text or "" for t in tc.iter(W("t")))
+
+
+def table_cell(tbl, r, c):
+    rows = tbl.findall(W("tr"))
+    if r < 0:
+        r += len(rows)
+    if not (0 <= r < len(rows)):
+        raise AnchorError("row %d out of range (0..%d)" % (r, len(rows) - 1))
+    cells = rows[r].findall(W("tc"))
+    if c < 0:
+        c += len(cells)
+    if not (0 <= c < len(cells)):
+        raise AnchorError("column %d out of range (0..%d)" % (c, len(cells) - 1))
+    return cells[c]
+
+
+def _set_cell_paragraph(tc, paragraph_xml):
+    """Replace the cell's paragraphs with one parsed `<w:p>`."""
+    node = parse_fragment(paragraph_xml)[0]
+    for p in tc.findall(W("p")):
+        tc.remove(p)
+    tc.append(node)
+
+
+def _set_ordered(parent, name, attrs, order):
+    """Replace one child (keeping its slot) or insert it in schema order."""
+    node = etree.Element(W(name))
+    for key, val in attrs.items():
+        node.set(W(key), str(val))
+    old = parent.find(W(name))
+    if old is not None:
+        parent.replace(old, node)
+    else:
+        insert_ordered(parent, node, order)
+    return node
+
+
+def _ensure_row_height(tr, twips=None, exact=True):
+    """A 0.34 cm inline bar needs ~0.72 cm of row; default table rows clip it.
+
+    A uniform `exact` height across the table keeps WPS from re-flowing the
+    inline canvas into the next row; `trHeight` must sit before `tblHeader`
+    in `CT_TrPr`, hence the ordered insert.
+    """
+    L = cap.DATABAR_LAYOUT
+    twips = L["row_height_twips"] if twips is None else twips
+    trPr = tr.find(W("trPr"))
+    if trPr is None:
+        trPr = etree.Element(W("trPr"))
+        tr.insert(0, trPr)
+    _set_ordered(trPr, "trHeight",
+                 {"val": twips, "hRule": "exact" if exact else "atLeast"},
+                 TRPR_ORDER)
+
+
+def _apply_databar_layout(tbl, *, widths=None, span_title=None,
+                          border_color=None, header_shade=None,
+                          size=None, font="宋体"):
+    """Force ANY table onto the calibrated questionnaire data-bar grid.
+
+    This is the single enforcement point for the standard: `dataBarTable`
+    builds a table that already satisfies it, while `dataBar` (column mode)
+    receives a user's table whose columns, row heights, cell alignment and
+    paragraph spacing are arbitrary. Without this pass the bars are placed
+    into a differently-shaped grid, which is the visible "offset" the
+    standard exists to prevent.
+
+    Everything is written in schema order (CT_TblPr / CT_TrPr / CT_TcPr /
+    CT_PPr), so the result still passes `pro/scripts/validate.py` XSD.
+    """
+    L = cap.DATABAR_LAYOUT
+    border_color = border_color or L["border_color"]
+    header_shade = header_shade or L["header_shade"]
+    size = L["size"] if size is None else size
+    rows = tbl.findall(W("tr"))
+    ncol = 0
+    for tr in rows:
+        n = 0
+        for tc in tr.findall(W("tc")):
+            gs = tc.find("%s/%s" % (W("tcPr"), W("gridSpan")))
+            n += int(gs.get(W("val"))) if gs is not None else 1
+        ncol = max(ncol, n)
+    grid = tbl.find(W("tblGrid"))
+    if grid is not None:
+        ncol = max(ncol, len(grid.findall(W("gridCol"))))
+    if ncol < 2:
+        raise RuntimeError("dataBar layout: table needs at least 2 columns")
+    w_cm = list(widths) if widths else cap.databar_widths(ncol)
+    if len(w_cm) != ncol:
+        raise RuntimeError("dataBar layout: widths must have %d entries" % ncol)
+    gv = [int(w * cap.TWIP_CM) for w in w_cm]
+
+    # tblPr — fixed grid, centred table, zero vertical cell padding.
+    tblPr = tbl.find(W("tblPr"))
+    if tblPr is None:
+        tblPr = etree.Element(W("tblPr"))
+        tbl.insert(0, tblPr)
+    _set_ordered(tblPr, "tblW", {"w": sum(gv), "type": "dxa"}, TBLPR_ORDER)
+    _set_ordered(tblPr, "jc", {"val": "center"}, TBLPR_ORDER)
+    borders = tblPr.find(W("tblBorders"))
+    if borders is None:
+        borders = _set_ordered(tblPr, "tblBorders", {}, TBLPR_ORDER)
+    for child in list(borders):
+        borders.remove(child)
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        etree.SubElement(borders, W(edge), {
+            W("val"): "single", W("sz"): str(L["border_sz"]),
+            W("space"): "0", W("color"): border_color})
+    _set_ordered(tblPr, "tblLayout", {"type": "fixed"}, TBLPR_ORDER)
+    mar = tblPr.find(W("tblCellMar"))
+    if mar is None:
+        mar = _set_ordered(tblPr, "tblCellMar", {}, TBLPR_ORDER)
+    for child in list(mar):
+        mar.remove(child)
+    for edge, val in (("top", L["margin_tb_twips"]),
+                      ("left", L["margin_lr_twips"]),
+                      ("bottom", L["margin_tb_twips"]),
+                      ("right", L["margin_lr_twips"])):
+        etree.SubElement(mar, W(edge), {W("w"): str(val), W("type"): "dxa"})
+
+    # tblGrid + tcW — one width per column, tcW accumulated over gridSpan.
+    if grid is None:
+        grid = etree.Element(W("tblGrid"))
+        tbl.insert(list(tbl).index(tblPr) + 1, grid)
+    for child in list(grid):
+        grid.remove(child)
+    for val in gv:
+        etree.SubElement(grid, W("gridCol"), {W("w"): str(val)})
+
+    for tr in rows:
+        _ensure_row_height(tr)
+        trPr = tr.find(W("trPr"))
+        is_header = trPr is not None and trPr.find(W("tblHeader")) is not None
+        is_total = tr is rows[-1] and not is_header
+        col = 0
+        for tc in tr.findall(W("tc")):
+            tcPr = tc.find(W("tcPr"))
+            if tcPr is None:
+                tcPr = etree.Element(W("tcPr"))
+                tc.insert(0, tcPr)
+            gs = tcPr.find(W("gridSpan"))
+            span = int(gs.get(W("val"))) if gs is not None else 1
+            _set_ordered(tcPr, "tcW", {"w": sum(gv[col:col + span]),
+                                       "type": "dxa"}, TCPR_ORDER)
+            if is_header or is_total:
+                _set_ordered(tcPr, "shd", {"val": "clear", "color": "auto",
+                                           "fill": header_shade}, TCPR_ORDER)
+            _set_ordered(tcPr, "vAlign", {"val": L["valign"]}, TCPR_ORDER)
+            col_start = col
+            col += span
+            # Column alignment rule shared with data_bar_table: first and bar
+            # columns left, intermediate count columns centred, spanning title
+            # centred. Missing `jc` inherits body-left and reads as an offset.
+            jc_val = ("center" if span > 1 or
+                      (col_start != 0 and col_start != ncol - 1) else "left")
+            for p in tc.findall(W("p")):
+                pPr = p.find(W("pPr"))
+                if pPr is None:
+                    pPr = etree.Element(W("pPr"))
+                    p.insert(0, pPr)
+                _set_ordered(pPr, "spacing", {
+                    "before": L["spacing_before"], "after": L["spacing_after"],
+                    "line": L["line"], "lineRule": L["line_rule"]}, PPR_ORDER)
+                _set_ordered(pPr, "jc", {"val": jc_val}, PPR_ORDER)
+                for run in p.findall(W("r")):
+                    rPr = run.find(W("rPr"))
+                    if rPr is None:
+                        rPr = etree.Element(W("rPr"))
+                        run.insert(0, rPr)
+                    if run.find(W("drawing")) is not None:
+                        # Baseline correction for an inline canvas: without it
+                        # the bar sits ~1 pt above the row's true centre.
+                        _set_ordered(rPr, "position",
+                                     {"val": L["bar_run_position"]}, RPR_ORDER)
+                    else:
+                        # Inherited 11 pt / theme font shifts the baseline by
+                        # ~0.45 pt even with vAlign=center. Normalise to the
+                        # same run properties the generated tables use.
+                        _set_ordered(rPr, "rFonts", {
+                            "ascii": "Times New Roman",
+                            "hAnsi": "Times New Roman", "eastAsia": font},
+                            RPR_ORDER)
+                        _set_ordered(rPr, "sz", {"val": size}, RPR_ORDER)
+                        _set_ordered(rPr, "szCs", {"val": size}, RPR_ORDER)
+
+    # Optional spanning title row: prepend when the first row isn't one.
+    title_added = False
+    if span_title:
+        first = rows[0] if rows else None
+        first_gs = (first.find("%s/%s/%s" % (W("tc"), W("tcPr"), W("gridSpan")))
+                    if first is not None else None)
+        if first_gs is None or int(first_gs.get(W("val"))) != ncol:
+            node = parse_fragment(cap.data_bar_title_row(
+                span_title, gv, font=font, size=size, shade=header_shade))[0]
+            tbl.insert(list(tbl).index(grid) + 1, node)
+            title_added = True
+    return ncol, gv, title_added
+
+
+def op_data_bar(pkg, root, spec):
+    """Fill a table column (or one cell) with editable in-cell data bars.
+
+    Fractions are derived from `valueColumn` / `total`, or taken from
+    `values` / `value`. No bitmap: every bar is a `wps:wsp` shape inside an
+    inline canvas, so it stays selectable and re-colourable in Word / WPS.
+    """
+    at = spec.get("at") or {}
+    if "row" not in at and "cellText" not in at and "column" not in at:
+        raise RuntimeError("dataBar needs `at.column` (or `at.row` / `at.cellText`)")
+    tbl = resolve_table(root, at)
+    rows = tbl.findall(W("tr"))
+
+    # Common bar options — all defaults come from the calibrated layout.
+    L = cap.DATABAR_LAYOUT
+    width = float(spec.get("barWidth", spec.get("width", L["bar_width_cm"])))
+    height = float(spec.get("barHeight", spec.get("height", L["bar_height_cm"])))
+    fill = spec.get("fill", L["fill"])
+    track = spec.get("track", L["track"])
+    num_fmt = spec.get("numFmt", "%.2f%%")
+    show_label = spec.get("label", True)
+    size = int(spec.get("size", L["size"]))
+    layout = spec.get("layout", "standard")
+    layout_kw = dict(widths=spec.get("widths"),
+                     border_color=spec.get("borderColor"),
+                     header_shade=spec.get("headerShade"),
+                     size=size, font=spec.get("font", "宋体"))
+    if layout != "standard" and layout != "keep":
+        raise RuntimeError("dataBar: layout must be 'standard' or 'keep'")
+
+    # Single-cell mode
+    if "row" in at or "cellText" in at:
+        if "cellText" in at:
+            hits = [(r, c, tc) for r, tr in enumerate(rows)
+                    for c, tc in enumerate(tr.findall(W("tc")))
+                    if at["cellText"] in cell_text(tc)]
+            if len(hits) != 1:
+                raise AnchorError("cellText %r matched %d cell(s), need 1"
+                                  % (at["cellText"], len(hits)))
+            _, _, targets = hits[0]
+            targets = [targets]
+        else:
+            targets = [table_cell(tbl, int(at["row"]), int(at["column"]))]
+        vals = spec.get("values")
+        if vals is None and "value" in spec:
+            vals = [float(spec["value"])]
+        if not vals:
+            raise RuntimeError("single-cell dataBar needs `value` or `values`")
+        maxv = float(spec.get("max", 100.0))
+        fracs = [float(v) / maxv for v in vals]
+        labels = ([num_fmt % (float(v)) for v in vals] if show_label else [""] * len(vals))
+        if layout == "standard":
+            _apply_databar_layout(tbl, **layout_kw)
+        for tc, frac, label in zip(targets, fracs, labels):
+            tr = tc.getparent()
+            if tr is not None and tr.tag == W("tr"):
+                _ensure_row_height(tr)
+            _set_cell_paragraph(tc, cap.data_bar_paragraph(
+                frac, label, width, height, fill, track, size=size))
+        return "dataBar: %d cell(s) filled" % len(targets)
+
+    # Column mode
+    col = int(at["column"])
+    header_rows = int(spec.get("headerRows", 1))
+    row_ids = spec.get("rows")
+    if row_ids is None:
+        row_ids = list(range(header_rows, len(rows)))
+    row_ids = [int(r) for r in row_ids]
+    vals = spec.get("values")
+    if vals is None:
+        vc = int(spec.get("valueColumn", max(col - 1, 0)))
+        denom = spec.get("total")
+        nums = []
+        for r in row_ids:
+            try:
+                nums.append(float(cell_text(table_cell(tbl, r, vc)).strip()))
+            except ValueError:
+                nums.append(None)
+        if denom is None:
+            denom = sum(v for v in nums if v is not None)
+        denom = float(denom)
+        if denom <= 0:
+            raise RuntimeError("dataBar: total must be positive")
+        vals = [(v / denom * 100.0) if v is not None else None for v in nums]
+    if len(vals) != len(row_ids):
+        raise RuntimeError("dataBar: values has %d item(s), rows has %d"
+                           % (len(vals), len(row_ids)))
+    maxv = float(spec.get("max", 100.0))
+    if maxv <= 0:
+        raise RuntimeError("dataBar: max must be positive")
+    # Mixing fixed-height bar rows with auto-height header / total rows makes
+    # WPS push the last bar into the following row. Normalise the whole table
+    # to the calibrated grid (columns, cell margins, vAlign, spacing), then
+    # shift row indices if a spanning title row was prepended.
+    if layout == "standard":
+        _, _, title_added = _apply_databar_layout(
+            tbl, span_title=spec.get("spanTitle"), **layout_kw)
+        if title_added:
+            row_ids = [r + 1 for r in row_ids]
+    else:
+        for tr in rows:
+            _ensure_row_height(tr)
+    n = 0
+    for r, v in zip(row_ids, vals):
+        tc = table_cell(tbl, r, col)
+        if v is None:
+            continue
+        frac = float(v) / maxv
+        label = num_fmt % float(v) if show_label else ""
+        _set_cell_paragraph(tc, cap.data_bar_paragraph(
+            frac, label, width, height, fill, track, size=size))
+        n += 1
+    return "dataBar: %d bar(s) in column %d (max=%g)" % (n, col, maxv)
+
+
+def op_data_bar_table(pkg, root, spec):
+    """Insert a complete survey-style table with in-cell data bars."""
+    anchor = resolve_anchor(root, spec.get("at"))
+    columns = spec.get("columns") or []
+    rows = spec.get("rows") or []
+    if len(columns) < 2 or not rows:
+        raise RuntimeError("dataBarTable needs `columns` (>=2) and `rows`")
+    kw = {}
+    for key in ("spanTitle", "total", "totalLabel", "valueColumn", "barColumn",
+                "widths", "barWidth", "barHeight", "fill", "track",
+                "headerShade", "borderColor", "numFmt", "font", "size",
+                "caption", "captionSize"):
+        if key in spec:
+            kw[{
+                "spanTitle": "span_title", "totalLabel": "total_label",
+                "valueColumn": "value_column", "barColumn": "bar_column",
+                "widths": "widths_cm", "barWidth": "bar_width_cm",
+                "barHeight": "bar_height_cm", "headerShade": "header_shade",
+                "borderColor": "border_color", "numFmt": "num_fmt",
+                "captionSize": "caption_size",
+            }.get(key, key)] = spec[key]
+    frag = cap.data_bar_table(columns, rows, **kw)
+    insert_fragment(anchor, frag, spec.get("where", "after"))
+    return "dataBarTable inserted (%d rows × %d cols)" % (len(rows), len(columns))
+
+
 OPERATIONS = {
     "bookmark": op_bookmark,
     "sectionBreak": op_section_break,
@@ -1154,18 +1833,22 @@ OPERATIONS = {
     "nestedTable": op_nested_table,
     "customProps": op_custom_props,
     "cover": op_cover,
+    "chart": op_chart,
+    "dataBar": op_data_bar,
+    "dataBarTable": op_data_bar_table,
 }
 
-# 标准版（standard）保留日常办公 / 论文 / 实训报告所需的全部基础能力。
 # 以下 op 仅在 pro 版提供，见 `git checkout pro` 或 README「两个版本」：
 #   watermark（水印）、drawing / canvas / smartArt（形状、文本框、画布、智能图形）、
-#   chart（图表）、ole（OLE 嵌入）、glossary（构建基块）、customXml（自定义 XML）
+#   ole（OLE 嵌入）、glossary（构建基块）、customXml（自定义 XML）
+#
+# chart 与 dataBar 已并入标准版：两者都是纯 OOXML 写入（chart part / 内联
+# 画布 + wps 形状），不依赖任何外部程序，标准版没有理由把它们挡在外面。
 UNSUPPORTED_OPS = {
     "watermark": "watermark（水印）",
     "drawing": "drawing（形状 / 文本框）",
     "canvas": "canvas（绘图画布）",
     "smartArt": "smartArt（智能图形）",
-    "chart": "chart（图表）",
     "ole": "ole（OLE 嵌入）",
     "glossary": "glossary（构建基块）",
     "customXml": "customXml（自定义 XML）",

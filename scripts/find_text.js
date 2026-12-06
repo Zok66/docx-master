@@ -109,13 +109,19 @@ function buildHit(proj, m, _fieldState, ctxN, bL, bR) {
 	let firstRunIdx = null;
 	let lastRunIdx = null;
 	let region = null;
+	const vas = new Set();
 	for (const seg of overlapping) {
 		if (seg.runIndex !== null) {
 			if (firstRunIdx === null) firstRunIdx = seg.runIndex;
 			lastRunIdx = seg.runIndex;
 		}
 		if (region === null && seg.region !== null) region = seg.region;
+		vas.add(seg.va ?? null);
 	}
+	// `script` is the match's own super/subscript state: one value when every
+	// run it touches agrees, "mixed" when a phrase straddles a marked and an
+	// unmarked run (a real defect signal, not a detail), null when plain.
+	const script = vas.size === 1 ? [...vas][0] : "mixed";
 	const crossRun = firstRunIdx !== null && lastRunIdx !== null && firstRunIdx !== lastRunIdx;
 	const matched = slice;
 	const beforeRaw = proj.text.slice(Math.max(0, m.start - ctxN), m.start);
@@ -131,11 +137,21 @@ function buildHit(proj, m, _fieldState, ctxN, bL, bR) {
 		runIndexEnd: lastRunIdx,
 		crossRun,
 		region,
+		script,
 		context
 	};
 }
-function buildParagraphProjection(pEl, fieldState) {
-	const segments = [];
+/** `w:vertAlign val` of a run, normalised: `baseline` and absent both mean "none". */
+function runVertAlignOf(rEl) {
+	const rPr = firstChildNS(rEl, NS.w, "rPr");
+	if (!rPr) return null;
+	const va = firstChildNS(rPr, NS.w, "vertAlign");
+	if (!va) return null;
+	const v = wAttr(va, "val");
+	return v && v !== "baseline" ? v : null;
+}
+
+function buildParagraphProjection(pEl, fieldState) {	const segments = [];
 	let text = "";
 	let directRunIdx = 1;
 	function appendNode(node, scopeRegion) {
@@ -160,15 +176,19 @@ function buildParagraphProjection(pEl, fieldState) {
 		if (local === "pPr") return;
 	}
 	function appendRun(rEl, runIndex, region) {
+		// Super/subscript belongs to the run, so every segment it contributes
+		// carries it — that is what lets a hit report "this [5] is already a
+		// superscript" without a second pass over inspect_runs.
+		const va = runVertAlignOf(rEl);
 		for (const c of getChildren(rEl)) {
 			if (c.namespaceURI !== w) {
-				addSegment(OBJECT_PLACEHOLDER, runIndex, region);
+				addSegment(OBJECT_PLACEHOLDER, runIndex, region, va);
 				continue;
 			}
 			const ln = c.localName;
 			if (ln === "t") {
 				const s = c.textContent ?? "";
-				if (s) addSegment(s, runIndex, region);
+				if (s) addSegment(s, runIndex, region, va);
 			} else if (ln === "ruby") {
 				// Pinyin annotation (拼音指南): the base text inside
 				// `w:rubyBase` IS paragraph content and must be
@@ -181,24 +201,24 @@ function buildParagraphProjection(pEl, fieldState) {
 						for (const bc of getChildren(br)) {
 							if (bc.namespaceURI === w && bc.localName === "t") {
 								const s = bc.textContent ?? "";
-								if (s) addSegment(s, runIndex, region);
+								if (s) addSegment(s, runIndex, region, va);
 							}
 						}
 					}
 				}
-			} else if (ln === "tab") addSegment(TAB_SENTINEL, runIndex, region);
-			else if (ln === "br" || ln === "cr") addSegment(BREAK_SENTINEL, runIndex, region);
+			} else if (ln === "tab") addSegment(TAB_SENTINEL, runIndex, region, va);
+			else if (ln === "br" || ln === "cr") addSegment(BREAK_SENTINEL, runIndex, region, va);
 			else if (ln === "fldChar") {
 				const ftype = wAttr(c, "fldCharType");
 				if (ftype === "begin") fieldState.depth++;
 				else if (ftype === "end") {
 					if (fieldState.depth > 0) fieldState.depth--;
 				}
-			} else if (ln === "instrText") {} else if (ln === "drawing" || ln === "object" || ln === "pict") addSegment(OBJECT_PLACEHOLDER, runIndex, region);
-			else if (ln === "sym") addSegment(OBJECT_PLACEHOLDER, runIndex, region);
+			} else if (ln === "instrText") {} else if (ln === "drawing" || ln === "object" || ln === "pict") addSegment(OBJECT_PLACEHOLDER, runIndex, region, va);
+			else if (ln === "sym") addSegment(OBJECT_PLACEHOLDER, runIndex, region, va);
 		}
 	}
-	function addSegment(s, runIndex, region) {
+	function addSegment(s, runIndex, region, va = null) {
 		const start = text.length;
 		text += s;
 		const end = text.length;
@@ -207,7 +227,8 @@ function buildParagraphProjection(pEl, fieldState) {
 			start,
 			end,
 			runIndex,
-			region: finalRegion
+			region: finalRegion,
+			va
 		});
 	}
 	for (const node of getChildren(pEl)) {
@@ -254,7 +275,9 @@ function describeRegion(region) {
 //#endregion
 //#region skill/tools/find-text.ts
 /**
-* find_text <docx> <pattern> [--regex] [--paragraph N | --range A-B] [--limit N] [--context N]
+* find_text <docx> <pattern> [--regex | --literal] [--paragraph N | --range A-B] [--limit N] [--context N]
+*   default: literal. `replace_text` defaults to regex — spell the mode out
+*   when a pattern moves between the two tools.
 *
 * Character-level text search returning per-match coordinates: paragraph
 * index, run index (when match is in a direct-child run), char offset,
@@ -276,10 +299,15 @@ async function main() {
 	let range;
 	let limit = 50;
 	let contextChars = 25;
+	let scriptFilter = null;
 	const positional = [];
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
 		if (a === "--regex") isRegex = true;
+		// `replace_text` defaults to regex and spells the opt-out `--literal`.
+		// Accepting the same word here makes the pair readable at a glance,
+		// even though literal is already the default.
+		else if (a === "--literal") isRegex = false;
 		else if (a === "--paragraph") {
 			const v = argv[++i];
 			if (!v || isNaN(parseInt(v, 10))) {
@@ -311,6 +339,13 @@ async function main() {
 				process.exit(1);
 			}
 			contextChars = parseInt(v, 10);
+		} else if (a === "--script") {
+			const v = argv[++i];
+			if (!["superscript", "subscript", "none", "mixed"].includes(v)) {
+				console.error("--script requires superscript | subscript | none | mixed");
+				process.exit(1);
+			}
+			scriptFilter = v;
 		} else if (a.startsWith("--")) {
 			console.error(`unknown flag: ${a}`);
 			process.exit(1);
@@ -319,7 +354,7 @@ async function main() {
 	const file = positional[0];
 	const pattern = positional[1];
 	if (!file || pattern === void 0) {
-		console.error("Usage: node scripts/find_text.js <docx-path> <pattern> [--regex] [--paragraph N | --range A-B] [--limit N] [--context N]");
+		console.error("Usage: node scripts/find_text.js <docx-path> <pattern> [--regex] [--paragraph N | --range A-B] [--limit N] [--context N] [--script superscript|subscript|none|mixed]");
 		process.exit(1);
 	}
 	if (isRegex) try {
@@ -337,21 +372,28 @@ async function main() {
 			limit: limit === 0 ? Infinity : limit,
 			contextChars
 		});
+		// Filter after the search: `--limit` already capped the raw hits, so a
+		// filtered run can show fewer lines than the limit — say so below.
+		const filtered = scriptFilter
+			? hits.filter((h) => (scriptFilter === "none" ? !h.script : h.script === scriptFilter))
+			: hits;
 		const lines = [];
 		const scopeStr = paragraph !== void 0 ? `paragraph #${paragraph}` : range ? `paragraphs #${range.from}–#${range.to}` : "whole body";
 		lines.push(`Pattern: ${isRegex ? `/${pattern}/` : `literal "${pattern}"`}`);
 		lines.push(`Scope:   ${scopeStr}`);
+		if (scriptFilter) lines.push(`Script:  ${scriptFilter} only`);
 		lines.push("");
-		if (hits.length === 0) {
-			lines.push("No matches.");
+		if (filtered.length === 0) {
+			const want = scriptFilter === "none" ? "plain (unmarked)" : scriptFilter;
+			lines.push(hits.length ? `No matches — ${hits.length} hit(s) found but none is ${want}.` : "No matches.");
 			console.log(lines.join("\n"));
 			return;
 		}
-		const locSet = new Set(hits.map(locationKey));
-		const annotation = formatAnnotations(summarize(hits));
-		lines.push(`${hits.length} matches across ${locSet.size} paragraphs${annotation ? ` (${annotation})` : ""}:`);
+		const locSet = new Set(filtered.map(locationKey));
+		const annotation = formatAnnotations(summarize(filtered));
+		lines.push(`${filtered.length} matches across ${locSet.size} paragraphs${annotation ? ` (${annotation})` : ""}:`);
 		lines.push("");
-		for (const h of hits) lines.push(formatMatchLine(h));
+		for (const h of filtered) lines.push(formatMatchLine(h));
 		if (limit !== 0 && hits.length === limit) {
 			lines.push("");
 			lines.push(`(hit limit ${limit}; pass --limit 0 to see all matches)`);
@@ -370,6 +412,13 @@ function formatMatchLine(h) {
 	const tags = [];
 	if (h.crossRun) tags.push("cross-run");
 	if (h.region) tags.push(describeRegion(h.region));
+	if (h.script === "superscript") tags.push("sup");
+	else if (h.script === "subscript") tags.push("sub");
+	else if (h.script === "mixed") tags.push("mixed script");
+	// A `[n]` at offset 0 is almost always a reference-list entry — its number
+	// is body text by design. Without this hint, `--script none` reads as "seven
+	// cites are broken" on a perfectly correct document.
+	if (h.ch === 0 && /^\[\d+\]$/.test(h.matched)) tags.push("line-start — 参考文献条目？不必上标");
 	const tagStr = tags.length > 0 ? `   (${tags.join("; ")})` : "";
 	return `  ${locCol}  ${runCol}  ${ch}  ${len}   ${h.context}${tagStr}`;
 }

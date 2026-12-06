@@ -25,6 +25,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const argv = process.argv.slice(2);
 const asJson = argv.includes("--json");
+const strict = argv.includes("--strict");
 let pythonExe = process.env.DOCX_MASTER_PYTHON || "python";
 const pyFlag = argv.indexOf("--python");
 if (pyFlag !== -1 && argv[pyFlag + 1]) pythonExe = argv[pyFlag + 1];
@@ -277,7 +278,10 @@ checks.push({
 
 if (asJson) {
 	console.log(JSON.stringify(checks.map((c) => ({ name: c.name, ok: !!c.res.ok, detail: c.res.detail, why: c.why, cmd: c.cmd })), null, 2));
-	process.exit(0);
+	// `--strict` turns the advisory report into a gate: CI needs a non-zero
+	// exit when a capability the build relies on is missing. The default stays
+	// 0 — doctor is a probe, not a pass/fail check, unless asked.
+	process.exit(strict && checks.some((c) => !c.res.ok && !c.res.unprobeable && !c.res.blocked && !c.redundant) ? 1 : 0);
 }
 
 const line = "─".repeat(74);
@@ -341,3 +345,4 @@ if (!soffice.ok && hasCom) {
 	console.log("Note: soffice is absent but Office/WPS covers PDF rendering;");
 	console.log("      only `.doc` → `.docx` conversion stays unavailable.");
 }
+if (strict && missing.length) process.exitCode = 1;

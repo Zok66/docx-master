@@ -16,7 +16,7 @@
 ![release](https://img.shields.io/badge/release-v0.16.0-green)
 ![stars](https://img.shields.io/badge/stars-%F0%9F%8C%9F%20%E2%9C%A8-yellow)
 ![standard](https://img.shields.io/badge/标准版-日常办公%20·%20论文%20·%20报告-3182ce)
-![pro](https://img.shields.io/badge/pro版-水印%20·%20形状%20·%20图表%20·%20OLE-805ad5)
+![pro](https://img.shields.io/badge/pro版-水印%20·%20形状%20·%20OLE-805ad5)
 ![deps](https://img.shields.io/badge/主链路-零依赖%20Node%20%2B%20lxml-orange)
 
 [文档示例 demo](#效果-demo真实产出可直接下载打开) · [常见问题](README.md#常见问题-faq) · [更新日志](CHANGELOG.md) · [开发规范](README.md#开发规范) · [安全策略](SECURITY.md) · [贡献](CONTRIBUTING.md)
@@ -99,11 +99,12 @@
 | 封面页 / 首字下沉 / 内容控件 / 引文书目 | ✅ | ✅ |
 | 水印 | — | ✅ |
 | 形状 / 文本框 / 艺术字 / 画布 / 智能图形 | — | ✅ |
-| 图表（内嵌工作簿）/ OLE 嵌入 | — | ✅ |
+| 原生图表（16 类，内嵌工作簿，双击可改数）/ 表内数据条 | ✅ | ✅ |
+| OLE 嵌入 | — | ✅ |
 | 构建基块（自动图文集）/ 自定义 XML | — | ✅ |
 | PRO 完整 XSD 架构集（全套 schema 校验） | 精简 | 全套 |
 
-装法与版本切换见「[安装](#安装)」。被剥离的 8 个 `extend` op 在**代码里仍在**（只是没注册进 `OPERATIONS`），调用会明确报错并提示可用的 16 项操作——不会静默降级。清单与历史实现见 [`references/pro-only-ops.md`](references/pro-only-ops.md)。
+装法与版本切换见「[安装](#安装)」。被剥离的 7 个 `extend` op 在**代码里仍在**（只是没注册进 `OPERATIONS`），调用会明确报错并提示可用的 19 项操作——不会静默降级。`chart` / `dataBar` / `dataBarTable` 都是纯 OOXML 写入、不依赖外部程序，已从 pro 回归标准版。清单与历史实现见 [`references/pro-only-ops.md`](references/pro-only-ops.md)。
 
 ## 版本与更新日志
 
@@ -141,7 +142,11 @@
 | 文档 | 内容 |
 |---|---|
 | [`SKILL.md`](SKILL.md) | 技能主入口 —— 主流程、硬规则、路由索引（AI 触发即读） |
-| [`references/pro-only-ops.md`](references/pro-only-ops.md) | 标准版不含的 8 个操作清单 + 切到 pro 版的方法 |
+| [`references/pro-only-ops.md`](references/pro-only-ops.md) | 标准版不含的 7 个操作清单 + 切到 pro 版的方法 |
+| [`references/chart.md`](references/chart.md) | 16 类原生图表的字段、标签版式、环形图固化标准与交付门禁 |
+| [`references/data-bar.md`](references/data-bar.md) | 表内可编辑数据条（问卷式表格的强制版式标准与标定） |
+| [`references/hard-rules.md`](references/hard-rules.md) | 按症状分组的硬规则全文（定位器 / 域与书签 / 顺序陷阱 / 校验） |
+| [`references/inline-scripts.md`](references/inline-scripts.md) | 上下角标 `w:vertAlign` 的使用时机与 `set_script` 用法 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 完整更新记录（能力与行为变更，逐轮可检索） |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 怎么贡献：开发流程、硬约束、缺陷报告格式 |
 | [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | 行为准则 |
@@ -160,7 +165,8 @@
 | **生成** | 省略 `source` 即以内置空白模板脚手架一篇新文档；也可从现有模板导入样式与编号 |
 | **规范化** | 按角色重塑整篇文档：段落分类 → 绑定命名样式 → 安装多级自动编号，把"手打的 `一、`/`1.1`"换成真编号 |
 | **编辑** | 定位式外科手术：替换 / 插入 / 删除段落、表格单元格、嵌入图片，可选生成修订痕迹 |
-| **扩展** | `extend` 补引擎"故意不写"的部分：目录 / 图表目录 / 索引域、分页分节、页码、命名书签、脚注尾注、页面边框与背景、插入图片、内容控件、封面页、引文书目。水印 / 形状 / 图表 / OLE / 智能图形等属 pro 版（见「[两个版本](#两个版本)」）|
+| **扩展** | `extend` 补引擎"故意不写"的部分：目录 / 图表目录 / 索引域、分页分节、页码、命名书签、脚注尾注、页面边框与背景、插入图片、内容控件、封面页、引文书目。水印 / 形状 / OLE / 智能图形属 pro 版（见「[两个版本](#两个版本)」）|
+| **原生图表 / 数据条** | `chart` 覆盖 15 个 `CT_PlotArea` 组、16 类图表（柱 / 条 / 饼 / 环 / 雷达 / 折线 / 面积 / 散点 / 气泡 / 股价 / 复合饼 / 三维族，含组合图与趋势线），`c:externalData` 指向内嵌工作簿、双击可改数；饼 / 环形标签与环形图粗细环引导线有强制版式标准，交付需声明 `chartLabelLayout`。`dataBar` / `dataBarTable` 生成可编辑矢量数据条，问卷式表格按 `layout=standard` 强制版式，交付需声明 `dataBarLayout`。细则见 [`references/chart.md`](references/chart.md) 与 [`references/data-bar.md`](references/data-bar.md) |
 | **书签 / 交叉引用** | 建命名书签（新建段落、已有段落、跨段区间三种入口）、`refTo` → REF 域交叉引用、`{ "link": "#名字" }` 页内跳转；并用 `inspect_bookmarks` + `refsResolve` 断言抓"引用指向不存在的书签"这类**看不见的缺陷** |
 | **批量** | 一份模板 + 一张 CSV / JSON 数据表 → 每行一份成品（Word 邮件合并的替代品） |
 | **编排** | `pipeline`：把「生成配置 → apply → extend → 校验 → 断言」声明成一条链路，**一条命令跑完**，任一步失败立即中止——不留"跑了前半段"的半成品。无子进程环境（沙盒）可 `--emit-script` 生成 `set -e` 脚本，`bash` 一次执行得到同样的中止语义 |
@@ -200,7 +206,7 @@ node $SK/scripts/inspect_bookmarks.js 我的文档.docx   # 书签 + 所有引�
 # ③ 单步设计：一份 config，先干跑不落盘，再落盘（输出新文件，原文件不动）
 node $SK/scripts/apply.js --dry-run my.config.json
 node $SK/scripts/apply.js my.config.json
-python $SK/scripts/extend/extend.py extend.config.json   # 目录 / 页码 / 脚注 / 页面边框 …（标准版 16 项；水印 / 图表属 pro 版）
+python $SK/scripts/extend/extend.py extend.config.json   # 目录 / 页码 / 脚注 / 图表 / 数据条 …（标准版 19 项；水印 / 形状 / OLE 属 pro 版）
 
 # ④ 或者：把上面几步声明成一条链路，一条命令跑完（推荐）
 node $SK/scripts/pipeline.js build.json          # 任一步失败即中止，末尾自动双校验
@@ -320,15 +326,15 @@ node scripts/inspect_bookmarks.js 我的文档.docx   # 书签 + 所有引用 + 
 
 不用重装 —— 同一个仓库两个分支，`git checkout pro` / `git checkout main` 即可，命令见「[安装](#安装)」。
 
-日常办公、论文、实训报告用标准版就够；要水印、形状、图表再切 `pro`。完整差异见「[两个版本](#两个版本)」，8 个 op 清单见 [`references/pro-only-ops.md`](references/pro-only-ops.md)。
+日常办公、论文、实训报告用标准版就够；要水印、形状、OLE 再切 `pro`。完整差异见「[两个版本](#两个版本)」，7 个 op 清单见 [`references/pro-only-ops.md`](references/pro-only-ops.md)。
 
 </details>
 
 <details>
 <summary><b>⑥ 标准版里误用了 pro 才有的操作会怎样？</b></summary>
 
-**明确报错，不会静默降级**。被剥离的 8 个 op 函数体仍在代码里，只是没注册进 `OPERATIONS`；
-调用时会 `exit` 并列出标准版可用的 16 项操作，同时提示怎么切到 pro 分支。
+**明确报错，不会静默降级**。被剥离的 7 个 op 函数体仍在代码里，只是没注册进 `OPERATIONS`；
+调用时会 `exit` 并列出标准版可用的 19 项操作，同时提示怎么切到 pro 分支。
 
 </details>
 
@@ -398,8 +404,8 @@ docx-master/
 │   ├── validate.js       # schema 校验
 │   ├── overview.js       # 与 12 个 inspect_* 侦察工具
 │   ├── _shared/          # 共享模块：OPC 读取、书签分析、定位器、校验器 …
-│   └── extend/           # 扩展写入器（TOC / 书签 / 脚注 / 水印 / 图形 / 图表 / OLE …）
-├── references/           # 领域参考：配置 schema、定位器契约、工具全表、编号格式、题注、公式 …
+│   └── extend/           # 扩展写入器（TOC / 书签 / 脚注 / 原生图表 / 数据条 …）
+├── references/           # 领域参考：配置 schema、定位器契约、工具全表、图表、数据条、硬规则、角标 …
 ├── tests/                # 回归测试：结构 / 规则 / 资源 / 链接 四类契约 + smoke case
 └── pro/                  # 可选的 Python 工具链（批注、接受修订、渲染、XSD 校验）
 ```

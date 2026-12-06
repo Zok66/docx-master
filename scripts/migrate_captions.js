@@ -63,6 +63,10 @@ const PATTERNS = [
 async function main() {
 	const args = process.argv.slice(2);
 	const file = args[0];
+	if (file === "-h" || file === "--help") {
+		console.error("Usage: migrate_captions <docx-path> [--style <styleId> ...]");
+		process.exit(0);
+	}
 	if (!file) {
 		console.error("Usage: migrate_captions <docx-path> [--style <styleId> ...]");
 		process.exit(1);

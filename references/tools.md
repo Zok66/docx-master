@@ -25,7 +25,7 @@
 | `inspect_caption` | `node scripts/inspect_caption.js <file> [identifier]` | SEQ-based captions in the document. See [captions.md](captions.md). |
 | `migrate_captions` | `node scripts/migrate_captions.js <file> [--style <styleId>]...` | Read-only detector for manually-numbered caption-shaped paragraphs (`图 2.1` typed, no SEQ). Agent uses the output to write apply config converting them to `CaptionBlock`. |
 | `find_paragraphs` | `node scripts/find_paragraphs.js <file> --regex <pat> [--flags <flags>] [--limit N] [--fingerprint X]` | Cross-document paragraph regex. Validate `pattern_rules` coverage before applying. |
-| `find_text` | `node scripts/find_text.js <file> <pattern> [--regex] [--paragraph N \| --range A-B] [--limit N] [--context N]` | Character-level locator. Returns paragraph index, run index, char offset, length, structural-region annotations. Pair with `inspect_runs` for rPr or with `set-run` to replace at `runIndex`. |
+| `find_text` | `node scripts/find_text.js <file> <pattern> [--regex \| --literal] [--paragraph N \| --range A-B] [--limit N] [--context N] [--script superscript\|subscript\|none\|mixed]` | Character-level locator. Returns paragraph index, run index, char offset, length, structural-region annotations, and the match's super/subscript state (`(sup)` / `(sub)` / `(mixed script)`). `--script none` is the audit for "该上标却没上标". **默认字面量**（`--regex` 才按正则），与 `replace_text` 的默认相反——pattern 在两者之间搬用时把 `--literal` / `--regex` 写出来。 |
 | `merge_runs` | `node scripts/merge_runs.js <file.docx> [-o out.docx] [--parts headers,footers,notes,all] [--dry-run]` | Coalesce adjacent identically-formatted runs (also strips `rsid*` attributes and `<w:proofErr>` markers). **Run before a surgical edit on a document of unknown provenance** — Word fragments a paragraph's text across many runs, so a phrase visible on the page is often not one contiguous string in the XML and `find_text` / `set-run` miss it. Rendering unchanged, revision wrappers preserved. |
 
 ## 写入类
@@ -35,6 +35,8 @@
 | `apply --dry-run` | `node scripts/apply.js --dry-run <config.json>` | Iterate on a config without writing. **Use between every config edit.** |
 | `apply` | `node scripts/apply.js <config.json>` | Unified writer. Default for any write task. 顺序见 [`SKILL.md`](../SKILL.md) `apply` pipeline order。 |
 | `batch_fill` | `node scripts/batch_fill.js <template.docx> <data.csv\|data.json> --out-dir <dir> [--name "{{字段}}.docx"] [--name-field <col>] [--parts all] [--delims "{{,}}"] [--limit N] [--strict] [--dry-run] [--validate]` | Mail merge without Word: one template + one data table → one document per row. 语义细节见下节。 |
+| `replace_text` | `node scripts/replace_text.js <in.docx> --pattern <regex> --replacement <str> [--literal] [--flags gi] [--parts body\|header\|footer\|notes\|all] [--out <path>] [--dry-run] [--json]` | 全文正则替换（改错别字、统一术语、换类名）。`edits[].replace` 需要逐段定位，命中多时等于手工列一遍段落号；本工具一次覆盖整个 part。 |
+| `set_script` | `node scripts/set_script.js <in.docx> (--pattern <regex> --to superscript\|subscript\|baseline \| --normalize-unicode) [--preset cite] [--literal] [--flags gi] [--paragraph N] [--size 10.5] [--parts …] [--out <path>] [--dry-run] [--json]` | 批量角标：把匹配到的文字切成独立 run 并设 `w:vertAlign`。跨 run 命中逐 run 精确切分，两侧格式不变（`replace_text` 会把整段并进首 run，**不要用它改角标**）。`--normalize-unicode` 单独成模式：把 `²` `₂` `ⁿ` 这类假角标换成 ASCII + 真角标，方向由字符本身决定。`--to baseline` 撤销。幂等。语义与决策见 [`inline-scripts.md`](inline-scripts.md)。 |
 
 ## 校验 / 编排 / 交付类
 
@@ -43,7 +45,40 @@
 | `validate` | `node scripts/validate.js <file>` | Schema-aware OOXML check. `apply` runs this automatically; standalone for spot-checking arbitrary .docx files. |
 | `pipeline` | `node scripts/pipeline.js <build.json> [--plan] [--emit-script [out.sh]] [--dry-run] [--no-auto-validate] [--python <exe>]` | Runs a declared multi-step chain in order with one exit code, aborting on the first failure (`set -e` semantics when emitted as a script). Auto-appends schema validation when the manifest declares none. `--plan` prints the chain; `--emit-script` writes it as a bash script — the fallback when child processes are unavailable. |
 | `verify` | `node scripts/verify.js <verify.json \| file.docx> [--diff <baseline.docx>] [--json] [--quiet]` | The delivery gate: runs declarative assertions (non-zero exit on any failure) and, with a baseline, prints the change manifest. Zero-dependency; reads the OPC package directly. 完整说明见 [`delivery-gate.md`](delivery-gate.md)。 |
-| `doctor` | `node scripts/doctor.js [--json] [--python <exe>]` | Reports which capabilities are actually available (Node engine, subprocess spawning, Python+lxml, LibreOffice, pdftoppm, pandoc, npm docx) and what each missing one disables. Always exits 0 — it is a report, not a gate. |
+| `doctor` | `node scripts/doctor.js [--json] [--python <exe>] [--strict]` | Reports which capabilities are actually available (Node engine, subprocess spawning, Python+lxml, LibreOffice, pdftoppm, pandoc, npm docx) and what each missing one disables. Exits 0 by default — it is a report, not a gate; add `--strict` to exit 1 when a real capability gap exists (for CI). |
+
+---
+
+## `replace_text` 语义
+
+先 `merge_runs` 再逐 `w:t` 替换：同格式的相邻 run 合并成一个后，命中落在单个 `w:t` 内，**该 run 的字体 / 字号 / 颜色 / 加粗原样保留**——这是它比「整段重建」可靠的地方。
+
+**跨 run 命中**（同一个短语被不同格式切成两半，通常是 Word 编辑历史或拼写标记留下的）无法在单个 `w:t` 内完成，工具退化为段落级重建：结果写进**首个 run**，其余 run 清空。这类命中会在报告里单独计数并提示目视核对——格式取首 run，不是「无损」。
+
+```bash
+# 统一术语（默认只动正文）
+node scripts/replace_text.js 论文.docx --pattern "服务器" --replacement "服务端"
+
+# 换类名，词边界 + 只动正文
+node scripts/replace_text.js src.docx --pattern "\bUserService\b" --replacement "UserDao"
+
+# 含正则元字符的字面量
+node scripts/replace_text.js a.docx --pattern "req.getParameter(\"u\")" --replacement "x" --literal
+
+# 捕获组重排
+node scripts/replace_text.js a.docx --pattern "(第)(\d+)章" --replacement '$2$1'
+
+# 连页眉页脚脚注一起换，先看命中再落盘
+node scripts/replace_text.js a.docx --pattern "旧公司名" --replacement "新公司名" --parts all --dry-run
+```
+
+**边界**：`delText` / `instrText`（修订删除文本、域指令）不参与替换，避免改坏修订记录与域代码；默认输出 `<原名>_replaced.docx`，源文件不动；零命中时不写文件。替换完仍要跑 `validate` 与 `verify`。
+
+**`--parts` 是追加语义，不是互斥选择**：`word/document.xml` **始终处理**，`--parts header` 得到的是「正文 + 页眉」，不是「只有页眉」。若正文也命中，输出会打印 `! 正文也命中 N 处` 提示。只想改页眉时收窄 `--pattern`（例如带上页眉独有的上下文），而不是指望 `--parts` 排除正文。这与 `merge_runs` / `batch_fill` 的同名参数语义一致。
+
+**`--flags` 缺 `g` 会被自动补上**：`String.replace` 在非全局正则下只替换首个命中，而报告统计按全局计数——两者不一致会让「报告 3 处、实际改 1 处」这种假完成蒙混过去。所以 `--flags "i"` 实际按 `ig` 执行。
+
+**空 `--pattern` 直接报错**：`new RegExp("", "g")` 匹配每个字符间隙，会把替换串插进每两个字之间（实测 40 KB 文档 1834 处），且退出码为 0。`find_text` 早已拒绝空模式，写入端必须同样严格。
 
 ---
 

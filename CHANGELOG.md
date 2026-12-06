@@ -5,6 +5,466 @@
 
 ---
 
+## 新增 —— 粗环 / 细环固化标准：按 `holeSize` 自动分流
+
+用户要求「粗环图固化标准」，随后补充「细环图还是从中间起，跟粗环图要有区别，但是细环图的引导线不要彩色的」。此前 slice 要显式传参，细环默认仍是被 WPS 染成彩色的硬色带。
+
+- 唯一判据 `RING_HOLE_THIN_MIN = 70`：`ring_leader_mode()` 用与 `chart_part()` 写 `c:holeSize` 同一个 `opts["hole_size"]` 判定，`extend.py` 在 opts 归一化后注入 `labels`。
+  - **粗环 `<70`**：默认 `slice` —— 关原生线，文档层逐条 `a:custGeom` 单色折线从扇区**外缘**出发并带折角。
+  - **细环 `≥70`**：默认 `原生` —— 保留 `showLeaderLines=1` 与系列级恰 1 处，线从**环带中线**起，统一中性灰 `RING_THIN_LEADER_COLOR = "808080"`，无 `gradFill`、无文档层折线形状。
+  - 两类共用按需引导线（`v/total < 0.10` 才画）与 `factor` 分栏标签布局。
+- 显式 `labels.leader_lines` 优先；新增 `LEADER_BAND_MODE = "band"` 保留旧色带；旧写法 `leaderColor: "slice"` 仍视为显式选色带，老配置不静默改观感。
+- `verify.js` 的 `chartLabelLayout` 读 `c:holeSize` 强制分流：粗环用色带、细环用彩色/渐变/折线形状、缺 `holeSize` 均 FAIL；细环中性色检查 RGB 三通道差 ≤24。
+- `tests/run.mjs` 新增 7 条断言（默认分流、门禁通过、彩色细环被拦），回归 **280 → 287/287**；`chart.md` 增固化标准对照表，`SKILL.md` / `delivery-gate.md` 同步。
+
+---
+
+## 新增 —— `leaderLines: "slice"`：逐线单色、从扇区外缘出发的可编辑折线
+
+用户目标「一条引导线只对应一种颜色，就是对应板块的颜色」，并指出色带版把单条线染成多段、
+新画的直线「对不准，还歪得很」、原生灰线「从中间起，而且会适当的折」，最终要求改成
+**从扇区外缘出发**。
+
+- **原生能力边界**：`CT_DLbls` 只允许 1 处 `c:leaderLines`、只带 1 个 `a:ln`；`CT_DLbl`
+  无此子元素。`c15:showLeaderLines` 只是开关。逐点 `c:dLbl/c:spPr/a:ln` 实测只给标签
+  加彩色边框；`a:gradFill` 的 `rotWithShape` / `scaled` / `a:lin ang` 五组作用域探针
+  均无法让 WPS 按整块绘图区映射渐变，只会按**每条线自身包围盒**跑完整个色带。
+  Word 2010「渐变图层 + 引导线遮罩」（LibreOffice Bug 159330）在 WPS 下同样失效。
+- **方案**：`labels.leaderLines: "slice"` 写 `showLeaderLines=0` 关掉原生线，
+  由 `slice_leader_shapes()` 按 `crowded_label_indices()` 只给拥挤扇区算路径，
+  `slice_leader_runs()` 在**图表所在同一个 `<w:p>`** 内逐条写 `wp:anchor` + `wps:wsp`
+  + `a:custGeom` 折线（`moveTo`/`lnTo`），每条一个 `<a:solidFill><a:srgbClr>`，
+  颜色取该扇区 `c:dPt`。锚定 `positionH=column` / `positionV=paragraph`，文字重排不漂走；
+  图表数据、配色、嵌入工作簿、可编辑性不变。
+- **几何**：直线版端点落在环带中线/相邻扇区，视觉歪斜；改 `a:custGeom` 折线后与原生
+  灰线路径像素级重合（逐列比对 mean Δy < 1 px）。应用户要求把扇区端沿径向外推到
+  **外缘**：`LEADER_OUT_R = 0.391`（外缘/图高）、`LEADER_KNEE = 0.022`（径向短段），
+  `LEADER_REF_PATHS` 存 8 项环图 4 条拥挤线的实测归一化路径，
+  `LEADER_ASPECT_REF = 1.9737` 做宽高比换算；其它项数/尺寸走几何回退模型，
+  `labels.leader_calibration` 可按扇区索引整条覆盖。
+- 门禁 `chartLabelLayout` 在 `showLeaderLines=0` 时切 slice 分支：系列级块必须为 0、
+  折线数 = 拥挤扇区数、每条是 `a:custGeom` 折线且单一 `solidFill` 无 `gradFill`、
+  颜色多重集 = 拥挤扇区 `c:dPt` 色、折线与图表 `r:id` 同段落；旧色带版仍按原分支检查。
+  `tests/run.mjs` 同步断言，回归 **272 → 280/280**。
+
+---
+
+## 新增 —— 按需引导线：只有挤不下的扇区才外置并画线
+
+用户目标样式「挤的才用引导线，不挤就不用」，并指出右侧 42% 大扇区周围空、不该有线。上一版把所有扇区一律左右分栏，导致每条标签都带线。
+
+- 新增 `crowded_label_indices()` 与 `LABEL_CROWD_SHARE = 0.10`（按 `labels.size/9` 缩放）：扇区占圆周份额低于阈值即判拥挤，与图表尺寸无关。
+- `auto_label_offsets(values, first_slice_ang, label_size)` 分流：拥挤点取 `-0.20/+0.15` 外置并带顶部微推；不挤点取 `±LABEL_CALM_OFFSET = ±0.10`、`y=0` 贴扇区（把文字从环带内挪到环外缘，但不触发引导线）；返回值带 `crowded` 标记。
+- 16 变体 WPS 混合布局实测：只给拥挤点写 `layout` 时渲染器**只给它们画线**；不挤点小偏移到 `0.13` 起会冒出多余引导线，故 0.10 为硬上限。
+- `verify.js` 的 `chartLabelLayout` 按缓存值复算拥挤集合，逐点核对外置/贴边归属；`tests/run.mjs` 同步新增断言。旧「全部外置」文档被门禁精确判出 7 处多余引导线。
+- `chart.md` 增「按需引导线布局」判据与实测表，`delivery-gate.md` / `SKILL.md` 同步。
+
+---
+
+## 修复 —— 引导线再收短 + 对应扇区彩色引导线（高度还原 Excel 外置标签）
+
+用户反馈「线还是过长了！」，并给出目标样式（左栏十余条彩色短斜线、右侧一条蓝线）。
+
+- **短线**：`LABEL_SIDED_LEFT` 由 `-0.35` 改 `-0.20`（右栏 `+0.15` 不变）。九组 WPS 渲染
+  扫描（8 项与 5 项环图）确认 `-0.10` 顶部标签压环、`-0.28/+0.12` 右栏压扇区、
+  `-0.35` 及以上水平段过长。新增 `LABEL_LEADER_MAX_OFFSET = 0.25` 作为门禁硬上限。
+- **彩色**：查明 `CT_DLbl` **没有 `leaderLines` 子元素**（ECMA-376），逐点写扇区色会被
+  WPS 整块忽略、线仍是黑的；`c:dPt` / `c:ser` 的彩色 `a:ln` 也不影响引导线。16 个探测
+  变体（含逐点纯红、系列级纯红、`schemeClr`、水平/垂直渐变、硬色带）经 PDF 像素采样
+  定量核对后确定：**系列级 `c:dLbls/c:leaderLines` + `a:gradFill` 垂直硬色带**是唯一
+  合法的彩色引导线样式路径（**后续更正**：WPS 把它映射到每条线自身，得到的是「一条线多色」，
+  不是逐线单色；见下方 slice 条目）。`a:lin ang="16200000"`（pos 0 在底部），每色在色带两端
+  各写一 `a:gs` 形成硬边界，避免插值洗淡。
+- 新增 `leader_band_colors()`（按 `−cos(中点角)` 取扇区色序列）、`_leader_lines_xml()`；
+  `chart_part` 自动填 `labels.leader_bands`，`labels.leader_color` 可切回统一色
+  （`leaderColor:"slice"` 仍走色带）。**移除逐点非法 `c:leaderLines`**，XML 更规范。
+- 门禁 `chartLabelLayout` 新增：系列级引导线恰 1 处且带彩色定义、逐点块不得写、
+  `factor` 偏移 `|x| ≤ 0.25`；`tests/run.mjs` 同步。回归 **267 → 271/271**，
+  XSD+OPC PASS，`chartLabelLayout` / `chartCount` / `contains` 3/3 PASS。
+  标准与探测表写入 [chart.md](references/chart.md)。
+
+---
+
+## 新增 —— 环形图左右分栏引导线：短、水平、等距、不交叉（目标样式）
+
+用户指出环形图引导线「太乱」，要求先联网调研整齐引导线的实现方式并参考目标样式；随后又指出
+「那么长的引导线？」，于是做了两轮偏移扫描把线收短。调研结论：**OOXML 只定义标签坐标、
+不定义引导线路径**（`c:leaderLines` 只是线条样式，直线由渲染器画），所以「不交叉」必须靠
+标签位置满足充分条件：按 `sin(中点角)` 左右分栏、同侧标签与扇区同序、肘点统一竖直面、
+垂直均布保序（ECharts `labelLayout`/`labelLinePoints`、Highcharts `alignTo:'plotEdges'`、
+VChart 双圆弧 + `ShiftDown`、G2 `pie-spider` + `overlapDodgeY`、D3 三点折线）。
+
+- **`edge` 模式写不出左栏**：WPS 忽略 `algn`、把任何左侧 x 推到环左缘使文字压扇区，
+  负 x 则整条 `c:dLbl` 被丢弃。改用 `xMode/yMode="factor"`（相对标签默认位置的偏移，
+  MS-OI29500 21.2.3.20）才真正把左栏推出环外 —— 十二变体 WPS 渲染对照确认。
+- 新增 `auto_label_offsets()`：按 `sin(mid)` 分栏、y 交给渲染器（其避让天然保序，
+  手写等距 y 反而打散）、按 `−cos` 给最上 1–2 个标签微推做垂直均布收尾。
+- 偏移参数四级扫描：`-0.45/+0.20` 线太长（用户反馈）、`-0.28/+0.12` 右栏文字压扇区，
+  取 **`-0.35/+0.15`** 为「不压环 + 线最短」临界值；8 项与 5 项环图均实测通过。
+- `_chart_dlbls_per_point` 支持 `positions[].mode`：`factor` 允许 `[-1,1]`（含负值），
+  `edge` 仍 clamp `[0,1]`。`op_chart` 三路分流：环形 → 分栏；实心饼 ≤6 项 → `outEnd`；
+  实心饼 >6 项或 `singleColumnLabels: true` → 旧单列。
+- `verify.js` 的 `chartLabelLayout` 与 `tests/run.mjs` 按 `xMode` 分支审核：
+  `factor` 查分栏归属 / 偏移范围 / 顶部微推，`edge` 查单列等距与 `−cos` 顺序。
+  回归 266 → **267/267**；演示文档 26 图 XSD+OPC PASS，图 11/12 在 WPS 下渲染为
+  左右成列、水平短线、行距一致、无交叉无压环。
+- 文档：[chart.md](references/chart.md) 补分栏布局标准与两轮开源调研表、
+  [delivery-gate.md](references/delivery-gate.md) 更新门禁口径、`SKILL.md` 同步。
+
+---
+
+## 修复 —— 饼族标签歪斜与偏移：pie3d 纳入饼族、按 −cos 排单列、小项数禁用手动坐标
+
+用户放大后指出三维饼图标签「怎么都是歪的，偏移太大」。四变体 WPS 渲染对照 + 联网调研
+（Apache POI 环图标签配方、XlsxWriter `dLblPos` 表、LibreOffice `oox` 引导线规则、
+ECharts `labelLayout.ts`、deckcraft #1366）定位到四个叠加原因。
+
+- **pie3d 漏在饼族之外**：`op_chart` 只对 `("pie","doughnut")` 设默认标签，
+  `c:pie3DChart` 因而既无 `dLblPos=outEnd` 也无逐点 `c:dLbl` / 引导线，
+  WPS 回退默认布局把文字算到扇区外。新增 `PIE_LABEL_FAMILIES = (pie, pie3d, doughnut)`，
+  `_chart_dlbls` 三处族判断统一引用；`ofpie` 仍排除（有第二绘图区）。
+- **单列排序用错投影**：`auto_label_positions` 单列分支按 `−sin(中点角)` 排 y，
+  而 OOXML `firstSliceAng` 自 12 点顺时针，扇区屏幕 y 正比于 `−cos`。按水平投影排
+  会打乱上下扇区，引导线横穿整图。改为 `−cos`，y 从 0.02 等距到 0.78，x 单一且 clamp。
+- **WPS 丢弃负坐标**：`_chart_dlbls_per_point` 现在把含 `labels.positions` 在内的
+  所有 x/y clamp 到 [0,1]；不再输出 WPS 忽略的 `a:pPr/@algn`。
+- **数字重复**：`numFmt` 含 `%` 且 `showPercent=1` 时 `_lbl_flags` 强制 `showVal=0`，
+  修掉 `42.0%, 42.0%`；无 `%` 格式时两者仍可同开（`12, 10%`）。
+- **按项数分流**：`LABEL_RING_FIT_MAX = 6`，≤6 项不写 `manualLayout`，交给渲染器
+  `outEnd` 贴各自扇区（实测偏移为零）；>6 项才排右侧单列 + 引导线。
+  `autoLabelLayout` / `singleColumnLabels: false` 为同一 renderer-fit 出口，
+  `singleColumnLabels: true` 强制单列。
+- **门禁固化**：`verify.js` 新增 `chartLabelLayout` 断言（饼族 `outEnd`、逐点数、
+  坐标 [0,1]、单列 x 唯一 / y 等距 / `−cos` 顺序、% 下互斥、引导线限饼族）；
+  旧演示文档被判 4 项不符，修复版 0 项不符。[delivery-gate.md](references/delivery-gate.md)
+  要求含饼/环形的交付必须声明；[chart.md](references/chart.md) 补强制标准与开源参考实现表。
+- 回归 260 → **266/266**（新增 6 条契约断言）；图表演示 26 图在 WPS 下重新渲染核对通过。
+
+---
+
+## 新增 —— 图表族补齐到 15/16 个 CT_PlotArea 组，新增组合图与分析样式
+
+先用 13 组手写 chart XML 做 WPS 渲染探测（散点 / 平滑散点 / 气泡 / 复合饼 / 4 个三维族 /
+曲面 / 股价 / 组合 / 趋势线），确认哪些族真能落地，再按结果实现。
+
+- `CHART_KINDS` 由 7 扩到 **16 个 kind / 15 个 OOXML 组**：`scatter` `bubble` `stock` `ofpie`
+  `bar3d` `pie3d` `line3d` `area3d` `surface3d`；别名覆盖中文名。唯一不做的二维 `surfaceChart`
+  在 WPS 下整块空白，写入 `CHART_UNSUPPORTED` 与文档边界说明。
+- `_chart_ser` 支持 XY 族的 `c:xVal` / `c:yVal` / `c:bubbleSize`、自定义标记、趋势线与误差线；
+  新增 `_chart_trendline()` / `_chart_errbars()`，按 CT_*Ser 顺序插在 `dLbls` 与数据引用之间。
+- `chart_part` 重构为 `_chart_group_xml()` + `_chart_axes_xml()` + `_chart_view3d()`：
+  `CT_PlotArea` 允许多个图表组，据此实现 `combo`（柱+线、右侧次坐标轴 `crosses=max`），
+  并让 3D 族写出 `c:view3D` 与第三根 `c:serAx`。轴新增 `reverse` / `log_base` / `crosses`。
+- `op_chart` 新增参数白名单与 camelCase 映射；XY 族从 `rows` 首列推 `xValues`、把 `sizes`
+  自动补进工作簿；`stock` 少于 3 系列明确报错；组合图主组自动排除 `combo.series`
+  （同系列留在两组会让 WPS 整图不渲染，实测定位）。
+- 演示文档由 7 族 14 图扩到 **15 组 26 图 / 18 页**，XSD + OPC PASS，26 张图在 WPS 渲染中全部出现；
+  [chart.md](references/chart.md) 补族清单、XY 数据布局、组合图规则、三维降级边界与参数表。
+
+---
+
+## 修复 —— run 级垂直居中：内联画布基线偏移与继承字号偏移
+
+单元格级约束全对、放大后仍可见「很多单元格没真正垂直居中」。用 WPS→PDF 的文本/绘图
+bbox 逐格测量定位到两个 run 级原因，并做了 6 组变体渲染实测选最优解。
+
+- 内联画布**底边坐在基线**上、文字墨迹跨基线 → 灰槽/蓝条中心比行中心高 **1.02 pt**，
+  每张表每个数据行都偏。`wrap_inline()` 新增 `position` 参数生成 `<w:position>`，
+  `data_bar_run()` 传 `DATABAR_LAYOUT["bar_run_position"] = -2`（半磅，下移 1.00 pt）。
+  实测 `distT` 无效、加高 `wp:extent` 会把文字连带推偏 +0.30 pt、画布内挪形状会被裁切。
+- 已有表格的裸 `<w:r><w:t>` 继承 `docDefaults` 的 11 pt / 主题字体 → 数字中心偏下 **0.45 pt**，
+  且缺 `w:jc` 导致列内水平也不合标准。`_apply_databar_layout()` 扩到 run 级：
+  按 `CT_RPr` 顺序补 `rFonts` / `sz=21` / `szCs=21`（标题 `23`），按列规则补 `w:jc`，
+  并对已有 `w:drawing` run 补 `position`。
+- 修复后三张表 24 行 × 3 列逐格最大偏差 **0.13 pt**；第三张表的水平中心也与整表生成一致。
+- `verify.js::dataBarLayout` 增画布基线校正、字号归一、显式列对齐三项；修正误把
+  `tblPr/jc` 计入段落对齐、以及未放行标题行 `sz=23` 的两处误报。新增 4 条契约断言
+  （含「只删 position 也必须 FAIL」负例），回归 **249/249**。
+
+---
+
+## 修复 —— 数据条表格垂直居中与几何偏移，新增强制版式标准
+
+`dataBar` 给**已有表格**填列时只统一了行高，没约束列宽、垂直对齐、单元格边距和段落间距，
+原表是等宽列时会生成「列边界整体偏移、文字不垂直居中」的结果。现把版式收敛为一套原子标准。
+
+- 新增 `capabilities.py::DATABAR_LAYOUT` 作为唯一事实来源：`7.80/2.18/5.62cm`、`408/exact`、
+  `tblCellMar 0/108`、`vAlign=center`、`spacing 0/0/240 auto`、`tblW=sum(grid)`、
+  `sz=21`（标题 `+2`）、`bar 3.93×0.34cm`；`databar_widths()` / `databar_ppr()` /
+  `data_bar_title_row()` 复用同一组值，消除散落的硬编码。
+- 新增 `extend.py::_apply_databar_layout()`：对任意表格按 `CT_TblPr` / `CT_TrPr` / `CT_TcPr` /
+  `CT_PPr` 顺序重写网格、行高、对齐、边距、段落间距与表头/合计行底纹。
+  `dataBar` 默认 `layout: "standard"` 在填条前执行它；`layout: "keep"` 保留旧行为。
+- `dataBar` 新增 `spanTitle` / `widths` / `borderColor` / `headerShade` / `font`；
+  补跨列标题行后 `rows` 索引自动 +1。`dataBarTable` 的标题行与表题段也改用统一 `pPr`。
+- 对照 WPS 参考图（1503×570，列边界 67/730/916/1394、8 行、表高 490 px）归一化复刻：
+  表宽误差 0 px、表高 0.1 px（0.02%）、列宽 ≤0.5 px、行高 0.02 px、文字中心偏移 ≤1.2 px。
+  标定数据与 7 项交付自检清单见 [data-bar.md](references/data-bar.md)。
+- `verify.js` 新增 `dataBarLayout` 断言类型（可指定 `tableIndex`），交付门禁能机械拦住等宽列、
+  非 `exact` 行高、缺失 `vAlign`、错误边距与继承段距；顺带修正 `tableCount` 只数 `<w:tbl>`
+  而漏掉带 `xmlns:a` 声明的插入表格。新增 12 条契约断言，回归 245/245。
+
+---
+
+## 新增 —— `dataBar` / `dataBarTable`：问卷表「比例」列的可编辑数据条
+
+标准版新增两个 op，复刻「蓝色胶囊条 + 灰色底槽 + 右侧百分比」的统计表，见 [data-bar.md](references/data-bar.md)。
+
+- 数据条是 `wp:inline` → `wpc:wpc` 画布里的 `wps:wsp` 矢量形状（胶囊 `roundRect` + 左半圆 `ellipse` + 蓝色 `rect`），
+  **不是位图**，在 Word / WPS 里可选中、改色、拉伸。条长按 0–100% 刻度线性映射，不按列内最大值归一化。
+- `dataBarTable` 一次插入整表：居中加粗表题、跨列合并标题行、列头行、数据行、合计行；
+  占比与标签由 `valueColumn / total` 推导，`total` 省略时自动求和，不写死数值。
+- `dataBar` 给已有表格填列：支持 `values` 直接给数、单格 `at.row` / `at.cellText` 模式、`label: false`、`max` 改刻度。
+- 版式默认值来自对 WPS 样表的逐像素标定：蓝 `29A4FA` / 槽 `E3E4E6` / 底纹 `F5F5F5` / 网格 `E0E0E0`，
+  槽 `3.93×0.34cm`，行高 `408` twips，列宽 `7.80 / 2.18 / 5.62cm`，字 `10.5pt` 宋体 + Times New Roman 数字。
+- **边界**：画布内形状是分组对象，选中时先选中整个画布；列宽小于「槽宽 + 数字宽」时数字会折行；
+  只处理 `w:body` 顶层表格。
+- 测试新增 10 条契约断言（矢量形状、胶囊、配色、占比推导、同段落不折行、条长随值变化、列模式、分母校验）。
+
+---
+
+## 修复 —— 多系列共色、百分比堆积标签错值、填充雷达互相遮盖
+
+做"七族十四图"演示文档时暴露出来的三个缺陷，都会让图看起来"渲染坏了"，但根因都在写入端。
+
+**1. 多系列全用首色。** `_chart_ser` 里 `colors[0]` 没有下标，三条系列的堆积面积图被涂成同一
+个深蓝，分层完全看不出来。改为按系列取 `colors[s_i]`（越界回落末色）。饼 / 环形仍走 `c:dPt`
+逐点配色，不受影响。
+
+**2. `percentStacked` 的标签标的是绝对量。** 图形按占比铺满 100%，但 `c:val` 缓存和标签里
+写的是原始数值——轴上写着 0–100%，柱子里却标着 `1280`。现在 `grouping="percentStacked"` 时
+自动把每个分类的系列值归一化为占比（同分类求和为 1），`rows` 同步归一化，标签默认 `0.0%`，
+并在报告里说明。调用方给绝对值即可，不用自己先除。
+
+**3. 填充雷达后画的盖住先画的。** 新增 `alpha`（0–100），写到 `a:srgbClr` 的 `a:alpha`
+子元素（千分之一百分比）。填充雷达建议 `alpha: 60`，两层半透明后重叠区颜色混合，轮廓差异
+才看得出来。`alpha` 同样适用于渐变与普通系列。
+
+## 调整 —— 单列标签改按垂直位置排序；确认实心饼图不画引导线
+
+- 单列排序由 `cos`（水平距离）改为 `sin`（垂直位置）。按 cos 排序会把环的左右两半混进同一
+  列表，左半圈每个扇区的引导线都要横穿整个环；改后标签从上下两端散开，交叉明显减少。
+- 实测结论写进 `chart.md`：**实心饼图上引导线会被渲染器省略**（线要穿过饼体，WPS 只画近侧
+  那一条）；环形图有洞，线可穿洞，全部引导线正常。项多需外置标签时应优先选环形图。
+- 同时确认 WPS 对标签 x 坐标只做"推到右边界且不重叠"，不精确响应具体值；y 坐标可靠。
+
+---
+
+## 修复 —— 饼 / 环形标签挤在环内，改成"外置 + 引导线 + 单列"
+
+起因：一份报告的地域分布环形图有 11 个扇区，除最大的两项外，其余标签全压在环带上互相
+遮盖，`outEnd` 形同虚设。逐个渲染器试下来，结论是**没有一家会做避让**：
+
+| 做法 | Word / WPS 的实际结果 |
+|---|---|
+| `c:dLbls` 级 `dLblPos=outEnd` | 忽略，标签仍在环内 |
+| 逐点 `c:dLbl` 的 `dLblPos` | 同样忽略 |
+| `dLblPos=bestFit` | 对环形图无效（Excel 只给饼图开放） |
+| `c:manualLayout` + `layoutTarget="outer"` | WPS 不认，回退成自动布局 |
+| `c:manualLayout` + `layoutTarget="inner"`、坐标为负 | 整条 `c:dLbl` 的 layout 失效，标签回到扇区上 |
+| `c:plotArea` 的 `manualLayout` 固定绘图区 | WPS 忽略，还连带让标签坐标一起失效 |
+| 逐点 `c:dLbl` 里写 `c:txPr` + `algn` | 位置生效，但对齐被忽略（始终左对齐） |
+
+能落地的只有一种：**`layoutTarget="inner"` + 非负坐标 + 单列**。
+
+- **默认外置**：饼 / 环形 `position` 缺省为 `outEnd`，并自动带 `showLeaderLines`；
+  每个扇区一个 `c:dPt`，配色取自内置 12 色板（`PIE_COLORS`），引导线可跟随扇区色。
+- **项数 > 5 自动单列**：按扇区角度排序、等距下排，坐标写进 `c:manualLayout`，互不重叠；
+  `singleColumnLabels: false` 关掉，`labels.positions` 可整组接管。
+- **`labels` 键归一化**：`labelPos` / `leaderLines` / `leaderColor` 等 camelCase 与同义词都认，
+  避免"写了没生效"看起来像功能缺失。
+- **饼 / 环形默认显示类别名**：`show_cat_name` 缺省开、`separator` 缺省 `": "`——
+  只有百分比的标注读者无法对应到扇区。
+- **`title` 默认字号降到 10.5pt**：12pt 在 11cm 宽的图里会挤占绘图区。
+- **新增 6 条契约断言**（`tests/run.mjs` 图表段）：逐点 `c:dLbl` 数、`showLeaderLines` + `leaderLines`、
+  `outEnd` 缺省、单列 x 唯一、行距等距、每扇区一个 `c:dPt`。断言总数 211 → 217。
+
+**边界**：左右分列（左列右对齐、右列左对齐）在 WPS 下做不到——它只接受绘图区内的非负 x，
+且忽略文本对齐。要完全复刻 Excel 那种左右分列，只能在 Excel 里手工拖一次标签。
+
+---
+
+## 新增 —— 原生图表（`chart` op）回归标准版，并支持七种类型
+
+起因：一份思政报告的 6 张统计图全是位图，读者想改一个数就得回 Excel 重画再截图。
+`op_chart` 的函数体一直在 `extend.py` 里，但被登记进 `UNSUPPORTED_OPS`（pro-only），
+且底层 `chart_part()` 把**所有 kind 塞进同一套柱状图骨架**——传 `pie` 会得到
+`<c:pieChart><c:barDir val="col"/>`，`barDir` / `gapWidth` 都不是 pieChart 的合法子元素。
+渲染器宽容所以看不出，Word 打开会判文件损坏。饼图即便勉强显示，`varyColors=0` 也让它整块同色。
+
+- **`chart` 注册进标准版 `OPERATIONS`**：纯 OOXML 写入（chart part + 嵌入 xlsx），不依赖外部程序，
+  没有理由留在 pro。
+- **`chart_part()` 按族分派**：`bar` / `barh`（`barDir` 竖/横）、`pie`、`doughnut`、`radar`、`line`、`area`
+  各自生成合法的 chart group；`c:ser` 按族用不同的子元素序列（`c:barSer` 的 `invertIfNegative`、
+  `c:pieSer` 的 `explosion`、`c:lineSer` 的 `marker` + `smooth`）。
+- **`varyColors` 按族取默认**：饼 / 环形 = 1（逐点配色，写 `c:dPt`），柱 / 条 = 0。
+  旧实现固定 0，饼图渲染成一整块同色。
+- **百分比自动缩放**：`0.00%` 格式码在显示时除以 100，值不跟着缩就是 `71.43 → 7143.00%`。
+  现在值按 0–100 给即自动除以 100，`rows`（嵌入表）与轴的 `max` / `min` / `majorUnit` 同步缩放，
+  报告打印 `values scaled to fractions for a % format`；值本来就是小数时写 `percent: false` 关掉。
+- **新增可选字段**：`labels`（含 `leader_lines` 引导线、`position`、`numFmt`、`size`）、`legend`、
+  `colors`、`gradient`（`{from,to,angle}`）、`data_table`（图下数据表）、`gap_width`、`overlap`、
+  `hole_size`、`first_slice_ang`、`radar_style`、`smooth`、`val_axis` / `cat_axis`。
+- **`dLblPos` 按族校验**：柱 `outEnd` / 线 `t` / 饼 `bestFit` 互不通用，写错会让 Word 丢掉整个标签块。
+- **多图表自动编号**：`name` 不写时取第一个空位，避免第二个图覆盖第一个的 part。
+- **雷达图默认不出数据标签**：点就在轴线上，标签必压在分类名上；要显示需显式 `show_val: true`。
+- **输入校验**：`kind` 拼错报 `unknown chart kind` 并列出可用值；`series` 长度与 `categories` 不符直接报错，
+  不再生成一张错位的图。
+- **新增 `references/chart.md`**：七种类型对照、完整字段表、百分比规则、数据点数量阈值
+  （饼 ≤ 6 / 环形 ≤ 8，超出合并「其他」或改 `barh`）、标签重叠的三种解、6 条陷阱。
+- 测试新增第 9 段「图表契约」11 条断言，全部读真实产出的 chart XML——正是它抓出了
+  `barh` 落进 area 分支、生成缺 `barDir` 的非法 `<c:barChart>` 这个回归。
+
+---
+
+## 新增 —— 角标（上标 / 下标）从「引擎能写」到「知道何时该写」
+
+起因：PDF 重建一份思政报告时，正文 `[1]`–`[7]` 引用标号被当成普通文字原样搬进 docx。
+引擎侧 `runFormat.vertAlign` 一直存在、`inspect_runs` 也一直能读，缺的是**判断依据**与**批量手段**：
+`format` op 的 `runFormat` 作用于整段，`set-run` 一次只能改一个 run，于是"把所有 `[n]` 转上标"
+既没有工具、也没有文档告诉你该不该转。
+
+- **新增 `scripts/set_script.js`**：按正则批量设置 `w:vertAlign`。核心是**切分**而非重建——命中跨 run 时
+  逐 run 切出中段，两侧格式原样保留（`replace_text` 会把整段并进首 run，格式被冲掉，所以角标不能用它）。
+  支持 `--preset cite`（`[1]` / `[1,2]` / `[5-7]`）、`--paragraph N`、`--size`、`--to baseline` 撤销、幂等重跑。
+- **`--normalize-unicode` 独立成模式**：把预组合上标字符（`²` `³` `ⁿ` `₂`）换成 ASCII + 真角标，
+  **方向由字符本身决定**（`²`→上标，`₂`→下标），不需要 `--to`。这类字符不随字号缩放、搜 `m2` 搜不到 `m²`，
+  是 PDF / 网页粘贴最常见的隐性缺陷。
+- **`verify.js` 新增 `superscriptCount` / `subscriptCount` / `scriptText`**：此前交付门禁无法断言
+  "上标没被改坏"，`superscriptCount` 会被当成 unknown type 直接 FAIL。`scriptText` 按**相邻同类 run 合并后**
+  的文本匹配——切分对读者不可见，断言必须看见 `[5]` 而不是 `[` `5` `]` 三片。
+- **`find_text.js` 输出角标状态**（`(sup)` / `(sub)` / `(mixed script)`）并支持 `--script none`：
+  一条命令列出"该上标却没上标"的位置，即审计能力。
+- **新增 `references/inline-scripts.md`**：角标的两类方向 × 十种用途、决策表（含五条反例）、
+  GB/T 7714 标号位置规则（句末标点之后 / 句中词后标点之前 / 多篇 `[2,3]` / 页码在括号外）、
+  Unicode 假角标对照表、`vertAlign` 与 `position` 的取舍（附 PDF 重建实测：14pt 正文配 10.5pt 上标得 6.85pt，
+  原稿 6.95pt）、七条陷阱清单。
+- **测试新增第 8 段「角标契约」**（9 条断言，含真实产出）：切分后粗体保留、未命中的红色 run 一个字节不动、
+  幂等、`--to baseline` 清干净、断言能判出错误（假阳性检测）、Unicode 归一不误伤普通数字 `25`。
+  `tests/contract.json` 同时补登记 `set_script.js` 与上轮漏登的 `replace_text.js`。
+
+---
+
+
+起因：对新建的 `replace_text` 做黑盒边界探测（空模式 / 非全局 flags / 拼错的 parts / 缺值选项），
+发现两处会**改坏文档**的缺陷，以及三处「报告与事实不符」。全部有复现命令。
+
+- **空 `--pattern` 会炸文档**：`new RegExp("", "g")` 匹配每个字符间隙，40 KB 文档实测 **1834 处**插入且 exit 0。现直接报错——`find_text` 早已拒绝空模式，写入端反而没有，方向反了。
+- **`--parts header` 会同时改正文**：`selectMergeParts` 无条件处理 `word/document.xml`（注释写的是 "widens the set"，`merge_runs` / `batch_fill` 的文档也都写明 "always included"），只有 `replace_text` 的 usage 用 `body | header | footer` 的竖线写法误导成互斥。实测 `--parts header` 把正文的 `MARKER` 也改成了 `HIT`。修法：usage 改为「EXTRA parts / document.xml ALWAYS processed」，正文也命中时打印 `! 正文也命中 N 处`，并校验未知值（`--parts boddy` 此前静默降级为仅正文、0 警告）。
+- **`--flags` 缺 `g` 导致报告失真**：`String.replace` 非全局只替换首个命中，`countMatches` 却强补 `g` 计数——实测报告 3 处、实际只改 1 处（残留 `BBB AAA AAA`）。现缺失的 `g` 自动补上。
+- **选项缺值会吞掉下一个选项**：`--pattern --replacement x` 把 `--replacement` 当成了 pattern 的值，随后报一句无关的 `unexpected argument x`。现报 `--pattern requires a value, got the next option "--replacement"`。
+- **`diff_demo` 手写 JSON 无法表达 `binary`**：`{"status":"binary"}` 报 `has no lines`，而 `--from-diff` 同一场景正常。现 `status: "binary"` 自动 `metaOnly`；文档补 `metaOnly` / `modeChanged` 两个字段。
+- **`diff_demo` JSON 拼错字段静默丢功能**：`startOld`（正确是 `oldStart`）让行号列无声消失。现拒绝未知键并给出正确拼写提示。
+- **`diff_demo` 的 apply 失败被堆栈淹没**：真实错误 `EPERM: mkdir ...` 在首行，却压在 `Command failed` + 6 帧堆栈下，且临时配置随即删除、无法复查。现只留一行摘要并保留配置文件路径。
+- **`find_text` / `replace_text` 默认语义相反**：前者默认字面量、后者默认正则，同名 `--pattern` 搬用即出错。现两边都接受 `--literal` 与 `--regex`，usage 互相点名。
+- **`extend.py` docstring 列了标准版不支持的操作**：示例含 `watermark` / `smartArt` / `drawing` / `canvas`，标准版全部报「仅在 pro 版提供」。现按版本分列能力，示例换成 `image` / `sdt` / `toc`。
+- **`migrate_captions --help` 被当成文件路径**报 ENOENT；**`doctor` 有 MISS 仍 exit 0**（CI 无法判定）——新增 `--strict`，默认仍 exit 0 保持原契约。
+
+---
+
+## 修复 —— 交付门与 diff 演示的七处缺口（含两处静默失败）
+
+起因：对 `diff_demo` 做真实多文件 patch 探测（新增 / 删除 / 重命名 / chmod / 二进制混合）时，
+发现两处「报成功但没做对」的静默失败，以及五处评审材料的信息缺失。静默失败最危险——调用方
+拿到 exit 0 会认为产物已验收。
+
+- **`verify.js` 零断言静默通过**：`if (config && Array.isArray(config.assert))` 没有 else 分支，
+  字段名写成 `assertions` 时 `results` 为空数组，不打印、不报错、`exit 0`。断言一条没跑，
+  交付门却显示通过。现增加：顶层键白名单（`file` / `baseline` / `assert`，未知键报错并对
+  `assertions` 给出改名提示）、`assert` 非数组报错、空数组报错、既无 `assert` 也无 `baseline`
+  报错。四条路径全部 `exit 1`。
+- **`diff_demo` 的 JSON `title` 永不生效**：`opts.title` 默认值 `"代码改动演示"` 配合
+  `opts.title ?? input.title` 短路，`input.title` 永远取不到。默认值下沉到最终取值处，
+  优先级变为 `--title` > JSON `title` > 内置默认。
+- **文件级状态不标注**：整文件删除只显示 `编辑 gone.py +0 −1`，新增只显示 `+2 −0`，重命名
+  完全不可见。解析 `new file mode` / `deleted file mode` / `rename from|to` / `old mode` /
+  `Binary files` 并落到文件头：`新增` / `删除` / `重命名 old → new` / `权限` / `二进制`。
+- **纯元数据文件被静默丢弃**：`hunks.filter(h => h.lines.length)` 只留有内容行的文件，混合
+  patch 里 rename / chmod / binary 三个文件凭空消失且无警告。现保留为仅有文件头的条目
+  （`metaOnly`），整份 patch 都是元数据变更时也能出文档（此前直接 `no hunks found` 报错）。
+- **无行号**：`@@ -a,b +c,d @@` 的起始行号此前被丢弃。现渲染新旧两列行号，`del` 只推旧、
+  `ins` 只推新、`ctx` 双推、`elide` 按上下文推；`--no-line-numbers` 可关闭，手写 JSON 未给
+  `oldStart`/`newStart` 时不显示行号（不编造）。
+- **无改动汇总表**：导语只罗列文件名。现在导语下方固定插三线表（文件 / 状态 / 新增 / 删除），
+  与正文同源，过滤后同步收窄。
+- **缺判别字段时报错误导**：`{"text": "x"}` 缺 `type` 报 `with[0].src: missing required field`
+  （image 的字段）；locator `{from, to}` 缺 `type` 报 `at.table: missing`（单元格定位器）。
+  根因是 `flattenUnionIssues` 主动过滤根级 `type`/`op` 错误后选了某个变体的缺失字段。现在
+  所有变体都拒绝判别字段时，直接报 `missing or invalid "type" — must be one of …` 并列出全集。
+
+**顺带**：`parseUnifiedDiff` 曾把 patch 末尾的空行当作上下文行（`raw === ""` 分支），每个
+hunk 尾部多出一行幻影行，行号列下显示为 `3  0` 这种不存在的行。git 用 `" "`（一个空格）
+表示空源码行，纯空行不是 diff 内容，该分支已删除。
+
+## 新增 —— `replace_text`：全文正则替换
+
+起因：改错别字、统一术语、换类名时，`edits[].replace` 需要逐段定位——等于先 `find_text`
+查一遍、手工收集段落号、再为每个命中写一个 op。命中二十处就是二十个 op，且段落号会随
+前序 op 漂移。
+
+- **`scripts/replace_text.js`**：一次覆盖整个 part（`body` / `header` / `footer` / `notes` /
+  `all`），支持捕获组、`--literal`（正则元字符按字面量）、`--dry-run`、`--json`。
+- **格式保留**：先 `merge_runs` 再逐 `w:t` 替换，命中落在单个 run 内时该 run 的字体 / 字号 /
+  颜色 / 加粗原样保留。跨 run 命中（同一短语被不同格式切开）退化为段落级重建、结果写进
+  首 run，并在报告里单独计数提示目视核对——不假装无损。
+- **不碰修订与域**：`delText` / `instrText` 排除在外，避免改坏修订记录与域代码。
+- 文档：`references/tools.md` 新增「`replace_text` 语义」段，`SKILL.md` 工具索引登记。
+
+## 新增 —— `--include` / `--exclude` 文件过滤
+
+全仓库 `git diff` 里大量是 lock 文件、生成物、快照。`*` 刻意跨目录匹配（`--exclude "*lock*"`
+也命中 `sub/dir/package-lock.json`）。过滤作用于解析后的 hunk 数组，汇总表与导语同步收窄；
+过滤后无文件可渲染时报错并列出 diff 内的文件名，不产出空文档。
+
+---
+
+## 新增 —— 文件头三色：文件名深蓝 / `+N` 绿 / `−M` 红
+
+起因：文件头整行单色（`3D4451`），`+13 −6` 混在灰字里，读者要停下来数符号才知道改了多少；
+文件名与统计数字权重相同，弱化了「这是哪个文件」这一首要信息。
+
+- **`scripts/diff_demo.js`**：文件头由单 run 拆为多 run —— 状态标签继承样式色，**文件名 `0B4A8C`
+  （深蓝）**，stat 按 token 拆色：`+N` 用 `DiffIns` 的 `057A55`、`−M` 用 `DiffDel` 的 `B42318`，
+  分隔空格独立成中立 run（不随统计数字染色）。`PALETTE` 增 `fileNameFg`。
+- **`references/diff-demo.md`**：配色表 `DiffFileHead` 行改为四段式说明，并补一段机理：三色与下方
+  红/绿代码带同源，读者不必回头找定义。
+- **`tests/run.mjs`**：新增「文件头三色」守卫 —— 从 `--emit-config` 取文件头段落，断言 run 颜色里
+  同时出现 `DiffIns` 字色、`DiffDel` 字色与第三种色。不硬编码具体色值，只要求语义对齐。
+  **已注入回归自测**（去掉文件名的 `format.color` → 报红 `run 颜色 ["057A55","B42318"]`），复原后通过。
+
+验证：`tests/run.mjs` 199/199；`validate.py` PASS；150dpi 渲染目检三色可辨、无串色。
+
+## 规范 —— 主控分层：Hard rules 下沉，体积重新分配
+
+起因：`SKILL.md` 触到 19969 B / 20000 B 上限（余量 31 B），新增任何能力都写不进去，而「怎么加」没有规则——每次只能靠逐字挤，越挤越难读。
+
+- **`references/hard-rules.md`（新增）**：`## Hard rules` 的完整展开处，按症状分四组 —— 不可变性与定位 / 字段与书签 / 顺序与陷阱 / 校验与交付。`SKILL.md` 只保留 6 条不可让渡的骨架（原文件不可变、pre-edits 定位、布局表索引、书签先于引用、SDT 最后插入、PRO 校验 + pipeline），其余以一行分流链接。规则仍只有一处定义，其余文件只做指向。
+- **Tool index 收敛**：11 条逐工具长描述 → 5 类高频入口 + 完整清单指向 `tools.md`（该文件早已是权威清单，主控重复枚举等于两份真相）。
+- **Thinking model / Target state / Commands / Workflow 压缩**：删除 ASCII 命令顺序图（并入 `apply` 条目一句）、合并重复表述、Survey 括号说明去冗。36 条锁定短语逐字保留，语义零删减。
+- **`Where things live` 增「Adding a capability」**：新增能力的落位规则 —— 实现进 `scripts/`，文档进对应 `references/*.md`，主控只加**一行**（tool-index 或 command 条目），绝不新开章节；单条超 ~150 B 的部分必须下沉，主控只留触发词。
+- **`tests/contract.json`**：`requiredReferenceFiles` 登记 `references/hard-rules.md`。
+
+体积：**19969 → 15250 B**（−4719，余量 31 → 4750 B）。`tests/run.mjs` 198/198，36 条短语全部命中。
+
+## 修复 —— 代码行底纹全覆盖（上下文行不再裸白底）
+
+起因：成品里 `DiffCtx` 样式没有 `shading`，`public User login(...)`、收行 `}` 等上下文行在页面上
+是纯白底。这不只是"少一块颜色"——白底在视觉上等同于分页空白或折叠截断，读者会把「这行没改」
+读成「此处省略」，红/绿/灰三色带所承载的增删对应关系随之断裂。
+
+- **`scripts/diff_demo.js`**：`PALETTE` 增 `ctxBg`，`DiffCtx` 写入 `shading: { fill: "EEF1F4" }`；
+  三档灰重新拉开层次以免文件头与上下文行同色 —— 文件头 `DDE2E8`（最深）、省略行 `E8ECF0`（中）、
+  上下文 `EEF1F4`（浅但可辨）。`defaultLead` 文案同步改为「灰底为未改动的上下文行」。
+- **`references/diff-demo.md`**：新增「底纹必须全覆盖：代码行不存在白底裸行」，给出四类行与底纹的
+  对应表，并写明白底行会被误读为省略的机理；样式配色表、行种类说明、首段导语同步改色值。
+- **`tests/run.mjs`**：行距契约段扩为「行距 + 底纹」双守卫，逐一断言每个 `Diff*` 样式的
+  `shading.fill` 是 6 位 hex。**已注入回归自测**（删掉 `DiffCtx` 的 `shading` → 报红
+  `DiffCtx 必须有底纹`），确认守卫有效后复原。
+- **`SKILL.md`**：`diff_demo` 条目补一句「every code row carries shading, ctx included」。
+
+验证：`tests/run.mjs` 188/188；`validate.py` PASS；150dpi 渲染目检 —— 代码块内无白底行，文件头深灰
+与上下文浅灰层次分明，相邻色带无白缝。
+
 ## 规范 —— 代码行行距定为硬性规范，并加可执行守卫
 
 起因：`diff_demo` 已在脚本默认值里用 `exact` 固定行距，但「行距必须紧凑」只写在「坑」章节里，

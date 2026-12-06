@@ -108,11 +108,12 @@ python pro/scripts/validate.py out.docx
 
 ### 图形类字段
 
-标准版只提供 **嵌入式图片**（`image`）。形状 / 文本框 / 画布 / 智能图形、图表、OLE 嵌入、
-水印、构建基块、自定义 XML 属于 **pro 独有**，见 [pro-only-ops.md](pro-only-ops.md)。
+标准版提供 **嵌入式图片**（`image`）与 **原生图表**（`chart`）。形状 / 文本框 / 画布 / 智能图形、
+OLE 嵌入、水印、构建基块、自定义 XML 属于 **pro 独有**，见 [pro-only-ops.md](pro-only-ops.md)。
 
 | op | 关键字段 |
 |---|---|
+| `chart` | `at`、`categories`、`series[{name, values}]`、`rows`（嵌入 Excel 的表，**必填**）；可选 `kind`（16 个值：`bar` 竖柱 / `barh` 横条 / `pie` / `doughnut` / `radar` / `line` / `area` / `scatter` / `bubble` / `stock` / `ofpie` / `bar3d` / `pie3d` / `line3d` / `area3d` / `surface3d`）、`title`、`width` / `height`（cm）、`labels`、`legend`、`colors`、`gradient`、`data_table`、`gap_width`、`hole_size`、`val_axis` / `cat_axis`、`percent`、`xValues` / `sizes`、`combo`、`trendLine` / `errBars`、`view3D`。产出 `word/charts/chartN.xml` + `word/embeddings/chartN-data.xlsx`，读者双击可改数。**百分比值写 0–100 即可**，`%` 格式码会自动除以 100。选型、逐字段说明与标签重叠处理 → [chart.md](chart.md) |
 | `image` | `part`（包内已有部件，如 `word/media/image1.png`）**或** `file`（本地图片路径，自动写入 `word/media/` 并登记内容类型）、`rid`（不填则自动登记关系）、`crop: [l,t,r,b]`、`lum: [bright, contrast]`、`effects`（`a:effectLst` 内容，可含外层包装；子元素会按 `blur → fillOverlay → glow → innerShdw → outerShdw → prstShdw → reflection → softEdge` 的 XSD 顺序自动重排）、`floating: true` + `wrapText`（`square` 四周型 / `tight` 默认 / `bothSides` / `left` / `right` / `largest`）+ 定位 `offsetX` / `offsetY`（厘米，相对锚点行）与 `allowOverlap`（默认 `true`）、`behindDoc`。**浮动图慎用**：锚点定位默认偏移 0，同段落锚多个浮动对象会精确重叠；`wrapText: "square"` 还会挤占栏宽，使同页后续更宽的**嵌入式**图形被推出右页边距。版式关键的图一律用嵌入式（不写 `floating`），浮动只留给刻意的文字环绕效果 |
 
 ## 它替你处理了什么

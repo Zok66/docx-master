@@ -108,6 +108,26 @@ PPR_ORDER = [
     "sectPr", "pPrChange",
 ]
 
+#: CT_TblPr / CT_TrPr / CT_TcPr child sequences (wml.xsd). The data-bar
+#: layout normaliser rewrites these containers in place, so their children
+#: must stay ordered or Word offers to repair the document.
+TBLPR_ORDER = [
+    "tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize",
+    "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd",
+    "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption",
+    "tblDescription", "tblPrChange",
+]
+TRPR_ORDER = [
+    "cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter",
+    "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden",
+    "ins", "del", "trPrChange",
+]
+TCPR_ORDER = [
+    "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd",
+    "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark",
+    "headers", "cellIns", "cellDel", "cellMerge", "tcPrChange",
+]
+
 CONTENT_TYPES_PART = "[Content_Types].xml"
 RELS_NS = NS["rel"]
 

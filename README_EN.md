@@ -16,7 +16,7 @@ Unzip the `.docx`, edit the XML inside, zip it back — **generate · read · ed
 ![release](https://img.shields.io/badge/release-v0.16.0-green)
 ![stars](https://img.shields.io/badge/stars-%F0%9F%8C%9F%20%E2%9C%A8-yellow)
 ![standard](https://img.shields.io/badge/standard-everyday%20·%20thesis%20·%20reports-3182ce)
-![pro](https://img.shields.io/badge/pro-watermarks%20·%20shapes%20·%20charts%20·%20OLE-805ad5)
+![pro](https://img.shields.io/badge/pro-watermarks%20·%20shapes%20·%20OLE-805ad5)
 ![deps](https://img.shields.io/badge/main%20chain-zero%20deps%20Node%20%2B%20lxml-orange)
 
 [Demo documents](#demo-documents-real-output-download-and-open) · [FAQ](README_EN.md#frequently-asked-questions) · [Changelog](CHANGELOG.md) · [Dev conventions](README_EN.md#development-conventions) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
@@ -99,12 +99,14 @@ One repo, two branches. **Standard (for everyday office work, theses, lab report
 | Cover page / drop cap / content controls / citations & bibliography | ✅ | ✅ |
 | Watermarks | — | ✅ |
 | Shapes / text boxes / WordArt / canvas / SmartArt | — | ✅ |
-| Charts (embedded workbook) / OLE embedding | — | ✅ |
+| Native charts (16 kinds, embedded workbook, double-click to edit) / in-table data bars | ✅ | ✅ |
+| OLE embedding | — | ✅ |
 | Building blocks (AutoText) / custom XML | — | ✅ |
 | Full XSD schema set (complete schema validation) | trimmed | full |
 
-Install and edition switching: see [Install](#install). The 8 stripped `extend` ops **still exist in the code** (just not registered in `OPERATIONS`);
-calling them fails loudly with the 16 available ops listed — never a silent downgrade.
+Install and edition switching: see [Install](#install). The 7 stripped `extend` ops **still exist in the code** (just not registered in `OPERATIONS`);
+calling them fails loudly with the 19 available ops listed — never a silent downgrade. `chart` / `dataBar` /
+`dataBarTable` are pure OOXML writes with no external dependency, so they moved back from pro to standard.
 See [`references/pro-only-ops.md`](references/pro-only-ops.md) for the list and history.
 
 ## Version & Changelog
@@ -144,7 +146,11 @@ Release procedure (tag → dual-platform release → verification) is documented
 | Doc | Contents |
 |---|---|
 | [`SKILL.md`](SKILL.md) | Skill entry — main flow, hard rules, routing index (AI reads this on trigger) |
-| [`references/pro-only-ops.md`](references/pro-only-ops.md) | The 8 ops not in standard + how to switch to pro |
+| [`references/pro-only-ops.md`](references/pro-only-ops.md) | The 7 ops not in standard + how to switch to pro |
+| [`references/chart.md`](references/chart.md) | 16 native chart kinds, label layouts, ring-chart standards and delivery gate |
+| [`references/data-bar.md`](references/data-bar.md) | Editable in-table data bars, mandatory layout for questionnaire-style tables |
+| [`references/hard-rules.md`](references/hard-rules.md) | Full hard rules grouped by symptom (locators / fields / ordering / validation) |
+| [`references/inline-scripts.md`](references/inline-scripts.md) | Superscript / subscript conventions and `set_script` usage |
 | [`CHANGELOG.md`](CHANGELOG.md) | Full change record (capability & behavior changes, searchable per round) |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute: workflow, hard constraints, bug report format |
 | [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Code of conduct |
@@ -163,7 +169,8 @@ Release procedure (tag → dual-platform release → verification) is documented
 | **Generate** | Omit `source` to scaffold a new document from the bundled blank template; or import styles & numbering from an existing template |
 | **Normalize** | Reshape the whole document by role: classify paragraphs → bind named styles → install multi-level auto-numbering, turning hand-typed `一、`/`1.1` into real numbering |
 | **Edit** | Locator-based surgery: replace / insert / delete paragraphs, table cells, embedded images — optionally leaving tracked changes |
-| **Extend** | `extend` fills what the engine deliberately doesn't write: TOC / table-of-figures / index fields, page & section breaks, page numbering, named bookmarks, footnotes & endnotes, page borders & background, images, content controls, cover pages, citations. Watermarks / shapes / charts / OLE / SmartArt etc. are pro-only (see [Two editions](#two-editions)) |
+| **Extend** | `extend` fills what the engine deliberately doesn't write: TOC / table-of-figures / index fields, page & section breaks, page numbering, named bookmarks, footnotes & endnotes, page borders & background, images, content controls, cover pages, citations. Watermarks / shapes / OLE / SmartArt etc. are pro-only (see [Two editions](#two-editions)) |
+| **Native charts / data bars** | `chart` covers 15 `CT_PlotArea` groups and 16 chart kinds (column / bar / pie / doughnut / radar / line / area / scatter / bubble / stock / composite pie / 3-D families, incl. combo charts and trendlines), with `c:externalData` pointing at an embedded workbook so double-clicking edits the data; pie / doughnut labels and thick-vs-thin ring leader lines follow mandatory layout standards (`chartLabelLayout` assertion). `dataBar` / `dataBarTable` draw editable vector bars with a mandatory `layout=standard` for questionnaire tables (`dataBarLayout`). See [`references/chart.md`](references/chart.md) and [`references/data-bar.md`](references/data-bar.md) |
 | **Bookmarks / cross-references** | Named bookmarks (three entry points), `refTo` → REF cross-references, `{ "link": "#name" }` in-page jumps; `inspect_bookmarks` + `refsResolve` assertions catch the **invisible defect class** "reference points to a missing bookmark" |
 | **Batch** | One template + one CSV / JSON data table → one document per row (a replacement for Word mail-merge) |
 | **Orchestrate** | `pipeline`: declare 「config → apply → extend → validate → assert」 as one chain, **run in a single command**, abort on first failure — no half-done intermediates. In no-subprocess environments (sandboxes) use `--emit-script` to generate a `set -e` script with identical abort semantics |
@@ -203,7 +210,7 @@ node $SK/scripts/inspect_bookmarks.js my-doc.docx   # bookmarks + references + d
 # ③ Single-step design: one config — dry-run first, then write (new file; original untouched)
 node $SK/scripts/apply.js --dry-run my.config.json
 node $SK/scripts/apply.js my.config.json
-python $SK/scripts/extend/extend.py extend.config.json   # TOC / numbering / notes / page borders … (16 ops in standard; watermarks / charts are pro-only)
+python $SK/scripts/extend/extend.py extend.config.json   # TOC / numbering / notes / charts / data bars … (19 ops in standard; watermarks / shapes / OLE are pro-only)
 
 # ④ Or: declare the whole chain and run it in one command (recommended)
 node $SK/scripts/pipeline.js build.json          # aborts on first failure, auto-validates at the end
@@ -328,7 +335,7 @@ Then gate it with the `refsResolve` / `bookmarkProblems` assertions in `verify`.
 No reinstall — one repo, two branches: `git checkout pro` / `git checkout main`, commands under [Install](#install).
 
 Everyday office work, theses and lab reports are covered by the standard edition; switch to `pro` for
-watermarks, shapes and charts. Full comparison in [Two editions](#two-editions), the 8-op list in
+watermarks, shapes and OLE. Full comparison in [Two editions](#two-editions), the 7-op list in
 [`references/pro-only-ops.md`](references/pro-only-ops.md).
 
 </details>
@@ -336,8 +343,8 @@ watermarks, shapes and charts. Full comparison in [Two editions](#two-editions),
 <details>
 <summary><b>⑥ What if I call a pro-only op on the standard edition?</b></summary>
 
-**A loud error, never a silent downgrade.** The 8 stripped ops still exist in code, just not registered in
-`OPERATIONS`. Calling one exits with the 16 available ops listed plus how to switch to `pro`.
+**A loud error, never a silent downgrade.** The 7 stripped ops still exist in code, just not registered in
+`OPERATIONS`. Calling one exits with the 19 available ops listed plus how to switch to `pro`.
 
 </details>
 
@@ -412,7 +419,7 @@ docx-master/
 │   ├── validate.js       # schema validation
 │   ├── overview.js       # plus 12 inspect_* recon tools
 │   ├── _shared/          # shared modules: OPC reading, bookmark analysis, locators, validators …
-│   └── extend/           # extension writer (TOC / bookmarks / notes / graphics / charts / OLE …)
+│   └── extend/           # extension writer (TOC / bookmarks / notes / native charts / data bars …)
 ├── references/           # domain references: config schema, locator contracts, tool tables, numbering formats, captions, formulas …
 ├── tests/                # regression: structure / rules / resources / links contracts + smoke cases
 └── pro/                  # optional Python toolchain (comments, accept revisions, rendering, XSD validation)
