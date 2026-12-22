@@ -5,6 +5,19 @@
 
 ---
 
+## 新增 —— 手改保护：已交付文档以磁盘当前版本为准，apply 默认不覆盖
+
+用户回馈：文档手动改过后，上一轮基于旧配置整份重生成，把手改内容盖掉了。根因是
+`apply` 把 `output` 当构建产物直接覆盖，没有"用户手改过的文件属于用户"这一层。
+
+- **`scripts/check_updates.js`**（新）：把文件与上次 docx-master 写入基线（`~/.docx-master/baselines/`，`DOCX_MASTER_STATE_DIR` 可改）比对，段落级列出 `~ #旧→#新` / `+` / `-`；`UNCHANGED`(0) / `RE-SAVED`(0) / `MODIFIED`(1) / `NO BASELINE`(3) / 出错(2)；同时报告 Word/WPS 占用（`~$` 锁文件或 `EBUSY`）。支持 `--vs <other.docx>`、`--json`、`--accept-baseline`。
+- **`scripts/_shared/live-doc.js`**（新）：基线读写 + 段落文本快照（覆盖顶层段落**及数据表格单元格 / sdt 内段落**）+ 段落 LCS diff + 版本/备份命名 + 锁检测。
+- **`apply.js` 覆盖守卫**：`output` 已存在且未显式要求重建时，**保留原文件字节不动**，改写下一个空闲版本 `name.v2.docx` 并在终端打印手改 diff；无基线按「可能手改」处理。`--overwrite` / `overwrite: true` 仅在用户明确要求重新生成时用：先检测占用（被 Word/WPS 打开则拒绝），自动备份 `name.bak-YYYYMMDD-HHmmss.docx`，打印手改摘要后再替换。每次成功写入自动登记基线。
+- **文档**：新增 [`references/hand-edits.md`](references/hand-edits.md)；SKILL.md Hard rules 增两条（the file on disk is the source of truth / Never overwrite a deliverable）、Workflow 增第 0 步、工具索引增 `check_updates`；`config-schema.md` 记 `overwrite` 字段；`tools.md` 记 `check_updates` 与 `apply --overwrite`。
+- **测试**：`tests/contract.json` 登记 `scripts/check_updates.js`、`references/hand-edits.md` 与两条规则短语；`tests/run.mjs` 新增「手改保护契约」9 条断言（不覆盖写 v2、正文+表格单元格手改检出、锁拒绝、`--overwrite` 备份后替换与基线刷新、无基线 exit 3）。
+
+---
+
 ## 新增 —— 粗环 / 细环固化标准：按 `holeSize` 自动分流
 
 用户要求「粗环图固化标准」，随后补充「细环图还是从中间起，跟粗环图要有区别，但是细环图的引导线不要彩色的」。此前 slice 要显式传参，细环默认仍是被 WPS 染成彩色的硬色带。

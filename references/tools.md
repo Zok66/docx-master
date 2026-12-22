@@ -33,7 +33,7 @@
 | 工具 | 调用 | 何时用 |
 |------|------|--------|
 | `apply --dry-run` | `node scripts/apply.js --dry-run <config.json>` | Iterate on a config without writing. **Use between every config edit.** |
-| `apply` | `node scripts/apply.js <config.json>` | Unified writer. Default for any write task. 顺序见 [`SKILL.md`](../SKILL.md) `apply` pipeline order。 |
+| `apply` | `node scripts/apply.js <config.json> [--overwrite]` | Unified writer. Default for any write task. 顺序见 [`SKILL.md`](../SKILL.md) `apply` pipeline order。`output` 已存在时默认**不覆盖**：保留原文件、写 `name.v2.docx` 并报告手改差异；`--overwrite`（用户明确要求重新生成）才备份后替换。见 [`hand-edits.md`](hand-edits.md)。 |
 | `batch_fill` | `node scripts/batch_fill.js <template.docx> <data.csv\|data.json> --out-dir <dir> [--name "{{字段}}.docx"] [--name-field <col>] [--parts all] [--delims "{{,}}"] [--limit N] [--strict] [--dry-run] [--validate]` | Mail merge without Word: one template + one data table → one document per row. 语义细节见下节。 |
 | `replace_text` | `node scripts/replace_text.js <in.docx> --pattern <regex> --replacement <str> [--literal] [--flags gi] [--parts body\|header\|footer\|notes\|all] [--out <path>] [--dry-run] [--json]` | 全文正则替换（改错别字、统一术语、换类名）。`edits[].replace` 需要逐段定位，命中多时等于手工列一遍段落号；本工具一次覆盖整个 part。 |
 | `set_script` | `node scripts/set_script.js <in.docx> (--pattern <regex> --to superscript\|subscript\|baseline \| --normalize-unicode) [--preset cite] [--literal] [--flags gi] [--paragraph N] [--size 10.5] [--parts …] [--out <path>] [--dry-run] [--json]` | 批量角标：把匹配到的文字切成独立 run 并设 `w:vertAlign`。跨 run 命中逐 run 精确切分，两侧格式不变（`replace_text` 会把整段并进首 run，**不要用它改角标**）。`--normalize-unicode` 单独成模式：把 `²` `₂` `ⁿ` 这类假角标换成 ASCII + 真角标，方向由字符本身决定。`--to baseline` 撤销。幂等。语义与决策见 [`inline-scripts.md`](inline-scripts.md)。 |
@@ -42,6 +42,7 @@
 
 | 工具 | 调用 | 何时用 |
 |------|------|--------|
+| `check_updates` | `node scripts/check_updates.js <file.docx> [--vs <other.docx>] [--json] [--quiet] \| --accept-baseline` | **动手改已交付文档前的第一步。** 与上次 docx-master 写入基线比对：列出被用户手改的段落（`MODIFIED`，exit 1）、只重存（exit 0）、无基线（exit 3），并报告 Word/WPS 占用（`~$` 锁 / `EBUSY`）。`--vs` 直接比两份 docx；`--accept-baseline` 把当前状态收为新基线。见 [`hand-edits.md`](hand-edits.md)。 |
 | `validate` | `node scripts/validate.js <file>` | Schema-aware OOXML check. `apply` runs this automatically; standalone for spot-checking arbitrary .docx files. |
 | `pipeline` | `node scripts/pipeline.js <build.json> [--plan] [--emit-script [out.sh]] [--dry-run] [--no-auto-validate] [--python <exe>]` | Runs a declared multi-step chain in order with one exit code, aborting on the first failure (`set -e` semantics when emitted as a script). Auto-appends schema validation when the manifest declares none. `--plan` prints the chain; `--emit-script` writes it as a bash script — the fallback when child processes are unavailable. |
 | `verify` | `node scripts/verify.js <verify.json \| file.docx> [--diff <baseline.docx>] [--json] [--quiet]` | The delivery gate: runs declarative assertions (non-zero exit on any failure) and, with a baseline, prints the change manifest. Zero-dependency; reads the OPC package directly. 完整说明见 [`delivery-gate.md`](delivery-gate.md)。 |

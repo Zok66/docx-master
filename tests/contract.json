@@ -146,6 +146,18 @@
     {
       "phrase": "delivery-gate.md",
       "why": "主控必须指向上交付门详情"
+    },
+    {
+      "phrase": "the file on disk is the source of truth",
+      "why": "已交付文档以磁盘当前文件为准：动前先 check_updates，手改后只能增量改，禁止用旧配置重生成覆盖"
+    },
+    {
+      "phrase": "Never overwrite a deliverable",
+      "why": "apply 默认不覆盖已有 output（改写 name.v2.docx）；只有用户明确要求重新生成才 --overwrite，且先备份"
+    },
+    {
+      "phrase": "hand-edits.md",
+      "why": "主控必须指向手改保护详情"
     }
   ],
   "requiredReferenceFiles": [
@@ -162,6 +174,7 @@
     "references/engine-behavior.md",
     "references/equations.md",
     "references/extend.md",
+    "references/hand-edits.md",
     "references/hard-rules.md",
     "references/header-footer.md",
     "references/numbering-formats.md",
@@ -175,6 +188,7 @@
   "requiredScripts": [
     "scripts/apply.js",
     "scripts/batch_fill.js",
+    "scripts/check_updates.js",
     "scripts/diff_demo.js",
     "scripts/doctor.js",
     "scripts/find_paragraphs.js",

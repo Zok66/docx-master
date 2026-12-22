@@ -52,6 +52,7 @@ Need fields / notes / page numbers / images? Run `extend` on `apply`'s output �
 
 ## Workflow
 
+0. **Guard the live file.** A target that already exists may have been hand-edited by the user: run `node scripts/check_updates.js <file>` first — see [hand-edits.md](references/hand-edits.md). Default to incremental edits on the current docx (`source: <current file>`); regenerate only when the user explicitly asks.
 1. **Survey.** `overview` first. Note **structure** (heading levels, numbering schemes + consumption counts — 0 = orphan, fingerprints, skeleton); **chrome formatting** (the direct `pPr` / `rPr` those paragraphs carry — that IS the typographic convention; don't redeclare those attributes when re-tagging); **typed structural prefixes** (heading shapes `第N章` / `一、` / `1.1` → `pattern_rules`; caption shapes and in-prose counters → caption / cross-ref migration via `edits[]`); **form-fill paragraphs** (`label + gap`, `label + ____` with a `<w:u/>` run); **source content** for fill tasks.
 2. **Design ONE config.** Styles first from the content's structural outline; route everything in one config (`styles` / `numbering` / `pattern_rules` / `bulk_rules` / `assignments` / `exclude` / `edits`) — [standardize.md §1–§3](references/standardize.md), [edit.md](references/edit.md). Reactive additions accrete debt.
 3. **Dry-run.** `apply --dry-run`; read the report's signals (Style Resolution / Sample Affected / Implicit-keep failure / unmatched stripPrefix) against intent — [standardize.md §5](references/standardize.md).
@@ -79,6 +80,7 @@ All tools: `node <script> <args>` → stdout. **完整清单、逐工具语义�
 - `inspect_range` · `inspect_runs` · `inspect_style(_def)` — 段落与计算样式 · 逐 run 的 rPr · 样式定义与 `basedOn` 链
 - `inspect_blockers` · `inspect_bookmarks` · `inspect_caption` · `inspect_section` · `inspect_table` — 编辑拦截项 · 书签与悬空引用 · 既有 SEQ 题注 · 分节与顶层表格
 - `find_paragraphs` · `find_text` · `replace_text` · `merge_runs` · `set_script` — 定位 · 正则替换（保留 run 格式）· 碎片合并 · 批量角标
+- `check_updates` — compare a delivered .docx against its last docx-master write baseline: paragraph-level hand-edit diff + Word/WPS lock state (exit 1 = modified). **Before touching any file the user may have edited.** → [hand-edits.md](references/hand-edits.md)
 - `diff_demo` — JSON / `git diff` → 红绿 diff 演示文档。**代码行行距固定：`exact` = 字号 × 1.45、段前后 0、绝不用倍数**；每行都带底纹 → [diff-demo.md](references/diff-demo.md)
 
 ## PRO toolchain (optional extension)
@@ -104,6 +106,8 @@ Schema validation answers *is this file well-formed?* — never *is this what th
 The rules **you** must actively follow. Full text, grouped by symptom (indexing & locators · fields & bookmarks · ordering traps · validation): **[hard-rules.md](references/hard-rules.md)**. What the engine handles on your behalf — namespace repair, `settings` idempotence, `docProps` refresh, style-name preflight, restyle semantics: [engine-behavior.md](references/engine-behavior.md).
 
 - **Original file is never modified**; every CLI writes a fresh copy and validates before keeping it. Validation is **baseline-diff** — only errors this run *introduced* are fatal.
+- **A delivered file belongs to the user — the file on disk is the source of truth.** Before touching a document that was delivered or may have been hand-edited (Word / WPS), run `node scripts/check_updates.js <file>`: it diffs the current file against the last docx-master write baseline and lists hand edits (exit 1 = modified; Word/WPS lock reported too). If it changed — or no baseline exists — read the current docx and edit it incrementally (`source: <current file>` + `edits[]`, or `replace_text.js --out <new file>`); never regenerate from an earlier config over it. → [hand-edits.md](references/hand-edits.md)
+- **Never overwrite a deliverable.** `apply` keeps an existing `output` untouched by default: it writes the next version beside it (`name.v2.docx`) and prints the actual path; hand edits vs. the baseline are reported so nothing is dropped unnoticed. Replacing requires an explicit user request to regenerate via `--overwrite` (config `overwrite: true`), which backs the existing file up to `name.bak-<timestamp>.docx` first and refuses while Word/WPS holds it open.
 - **All `edits[]` locators resolve against the pre-edits document state** — the `#NNN` from `overview`, regardless of intervening ops. **Layout-table paragraphs are indexed**, data-table cells need a `cell` locator. **Paths resolve against CWD**.
 - **A bookmark has to exist before anything names it** — three doors: Block `anchor`, `format` `anchor`, `extend bookmark`. `_Toc*` / `_Ref*` are **Word's, not yours**; the TOC field ships empty, the user right-clicks **Update Field**.
 - **SDTs are inserted LAST** — `edits[]` first, `extend` after; an SDT placed early silently blocks every later edit inside it. Run `inspect_blockers` before designing.

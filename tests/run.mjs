@@ -1570,6 +1570,106 @@ group('表内数据条契约');
   }
 }
 
+// ---------- 9. 手改保护契约（live-doc guard） ----------
+//
+// 已交付文档属于用户：apply 绝不能默认覆盖已有 output；用户手改必须能检出并
+// 逐段报告。这些只能靠真实读写断言：造文档 → 模拟手改（含表格单元格）→
+// 用旧配置重生成 → 原文件字节不变 + 写 v2 + 列出 diff → --overwrite 备份后替换。
+
+group('手改保护契约（live-doc guard）');
+
+{
+  const os = await import('node:os');
+  const crypto = await import('node:crypto');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dm-guard-'));
+  const stateDir = path.join(tmp, 'state');
+  const env = { ...process.env, DOCX_MASTER_STATE_DIR: stateDir };
+  const run = (entry, args) => spawnSync(process.execPath, [path.join(ROOT, entry), ...args], {
+    cwd: ROOT, encoding: 'utf8', timeout: 120000, env,
+  });
+  const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+
+  const out = path.join(tmp, 'doc.docx');
+  const cfgPath = path.join(tmp, 'cfg.json');
+  fs.writeFileSync(cfgPath, JSON.stringify({
+    output: out,
+    styles: [{ id: 'BodyText', name: 'Body Text', fontCJK: '宋体', size: 12 }],
+    edits: [
+      { op: 'insert-after', at: { type: 'paragraph', index: 1 }, content: [
+        { type: 'table', rows: [['单元A', '单元B'], ['单元C', '单元D']] },
+      ] },
+      { op: 'replace', at: { type: 'paragraph', index: 1 }, with: [
+        { type: 'paragraph', styleId: 'BodyText', text: '第一段 Hello' },
+        { type: 'paragraph', styleId: 'BodyText', text: '第二段 World' },
+      ] },
+    ],
+  }), 'utf8');
+
+  const mk = run('scripts/apply.js', [cfgPath]);
+  mk.status === 0 && fs.existsSync(out)
+    ? ok('守卫 fixture 生成（含表格）')
+    : bad('守卫 fixture 生成', (mk.stderr || mk.stdout || '').split('\n').slice(0, 3).join(' '));
+
+  const c0 = run('scripts/check_updates.js', [out]);
+  c0.status === 0 && /UNCHANGED/.test(c0.stdout || '')
+    ? ok('check_updates：刚写入的文件 = UNCHANGED（exit 0）')
+    : bad('check_updates：UNCHANGED', `exit=${c0.status} ${(c0.stdout || c0.stderr || '').slice(0, 160)}`);
+
+  // 模拟用户在 Word/WPS 手改：替换正文一处 + 表格单元格一处，再覆盖原文件
+  const edited = path.join(tmp, 'edited.docx');
+  const rt = run('scripts/replace_text.js', [out, '--pattern', 'World', '--replacement', 'World! 手改补充', '--out', edited]);
+  if (rt.status === 0) {
+    const rt2 = run('scripts/replace_text.js', [edited, '--pattern', '单元C', '--replacement', '单元C改', '--out', edited + '.2']);
+    if (rt2.status === 0) fs.copyFileSync(edited + '.2', out); else bad('手改 fixture 生成（表格）', (rt2.stderr || rt2.stdout || '').slice(0, 160));
+  } else bad('手改 fixture 生成', (rt.stderr || rt.stdout || '').slice(0, 160));
+
+  const c1 = run('scripts/check_updates.js', [out]);
+  c1.status === 1 && /MODIFIED/.test(c1.stdout || '') && /手改补充/.test(c1.stdout || '') && /单元C改/.test(c1.stdout || '')
+    ? ok('check_updates：手改被检出（正文 + 表格单元格，MODIFIED，exit 1）')
+    : bad('check_updates：手改被检出', `exit=${c1.status} ${(c1.stdout || '').slice(0, 240)}`);
+
+  // 用旧配置重生成到同一 output：不得覆盖，应写 doc.v2.docx，原文件字节不变
+  const before = sha(out);
+  const r2 = run('scripts/apply.js', [cfgPath]);
+  const v2 = path.join(tmp, 'doc.v2.docx');
+  r2.status === 0 && sha(out) === before && fs.existsSync(v2)
+    ? ok('apply 不覆盖已有 output：原文件字节不变，写 doc.v2.docx')
+    : bad('apply 不覆盖已有 output', `exit=${r2.status} 原文件变=${sha(out) !== before} v2存在=${fs.existsSync(v2)}`);
+  /overwrite-guard/.test((r2.stderr || '') + (r2.stdout || ''))
+    ? ok('apply 报告手改差异（overwrite-guard）')
+    : bad('apply 报告手改差异', (r2.stderr || '').slice(0, 120));
+
+  // 锁文件存在时 --overwrite 必须拒绝
+  const lock = path.join(tmp, '~$' + path.basename(out));
+  fs.writeFileSync(lock, 'lock', 'utf8');
+  const rl = run('scripts/apply.js', ['--overwrite', cfgPath]);
+  rl.status !== 0 && /Cannot overwrite/.test((rl.stderr || '') + (rl.stdout || ''))
+    ? ok('--overwrite 遇 Word/WPS 锁文件拒绝覆盖（非 0 退出）')
+    : bad('--overwrite 遇锁文件拒绝', `exit=${rl.status}`);
+  fs.rmSync(lock, { force: true });
+
+  // --overwrite 必须备份后替换，并刷新基线
+  const r3 = run('scripts/apply.js', ['--overwrite', cfgPath]);
+  const baks = fs.readdirSync(tmp).filter((f) => /^doc\.bak-.*\.docx$/.test(f));
+  r3.status === 0 && baks.length === 1 && sha(out) !== before
+    ? ok('--overwrite：先备份 doc.bak-<ts>.docx，再替换并刷新基线')
+    : bad('--overwrite：备份后替换', `exit=${r3.status} baks=${baks.length}`);
+  const c2 = run('scripts/check_updates.js', [out]);
+  c2.status === 0 && /UNCHANGED/.test(c2.stdout || '')
+    ? ok('--overwrite 后基线刷新（check_updates = UNCHANGED）')
+    : bad('--overwrite 后基线刷新', `exit=${c2.status}`);
+
+  // 无基线文件：无法判定手改 → exit 3
+  const stranger = path.join(tmp, 'stranger.docx');
+  fs.copyFileSync(out, stranger);
+  const c3 = run('scripts/check_updates.js', [stranger]);
+  c3.status === 3 && /NO BASELINE/.test(c3.stdout || '')
+    ? ok('check_updates：无基线文件 = NO BASELINE（exit 3）')
+    : bad('check_updates：无基线文件', `exit=${c3.status}`);
+
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* 回收站拦截时忽略 */ }
+}
+
 // ---------- 汇总 ----------
 
 const total = pass + failures.length;

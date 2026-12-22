@@ -8,6 +8,7 @@ import { n as seqFields, t as parseFieldRuns } from "./_shared/field-parse.js";
 import { n as explainBlockerReason, r as summarizeBlockers, t as detectBlockers } from "./_shared/blockers.js";
 import { n as validateOMath, t as validateDocxFile } from "./_shared/docx-validate.js";
 import { mergeRunsInDocument } from "./_shared/merge-runs.js";
+import { backupExisting, checkAgainstBaseline, formatDiffLines, nextVersionPath, recordBaseline } from "./_shared/live-doc.js";
 import { dirname, extname, join, resolve } from "node:path";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13548,6 +13549,16 @@ const ApplyConfigSchema = strictObject({
 	source: optional(NonEmptyString),
 	output: NonEmptyString,
 	dryRun: optional(boolean()),
+	/** Explicit user instruction to REGENERATE / replace an existing `output`.
+	* Default false: apply NEVER overwrites an existing output — it keeps the
+	* existing file untouched and writes the next free version beside it
+	* (`name.v2.docx`, `name.v3.docx`, …), printing the actual path. The
+	* existing file on disk is the source of truth once a user has touched it
+	* (Word / WPS), so overwriting it would silently drop hand edits.
+	* When true (CLI: `--overwrite`), the existing file is first backed up to
+	* `name.bak-YYYYMMDD-HHmmss.docx` (and reported), then replaced; refuses
+	* while the file is open in Word / WPS. See references/hand-edits.md. */
+	overwrite: optional(boolean()),
 	/** Merge adjacent identically-formatted runs (and strip `rsid*` /
 	* `proofErr` noise) in `word/document.xml` before anything else runs.
 	* Opt-in, because it changes the run layout: a `set-run` locator written
@@ -13628,9 +13639,10 @@ async function runCli(spec) {
 	const dryRun = args.includes("--dry-run");
 	const allowValidationWarnings = args.includes("--allow-validation-warnings");
 	const mergeRuns = args.includes("--merge-runs");
+	const overwrite = args.includes("--overwrite");
 	const configPath = args.filter((a) => !a.startsWith("--"))[0];
 	if (!configPath) {
-		console.error(`Usage: node scripts/${spec.script} [--dry-run] [--allow-validation-warnings] [--merge-runs] <config.json>`);
+		console.error(`Usage: node scripts/${spec.script} [--dry-run] [--allow-validation-warnings] [--merge-runs] [--overwrite] <config.json>`);
 		process.exit(1);
 	}
 	let raw;
@@ -13645,6 +13657,7 @@ async function runCli(spec) {
 		if (dryRun) rawObj.dryRun = true;
 		if (allowValidationWarnings) rawObj.allowValidationWarnings = true;
 		if (mergeRuns) rawObj.mergeRuns = true;
+		if (overwrite) rawObj.overwrite = true;
 	}
 	let config;
 	try {
@@ -13669,14 +13682,65 @@ async function runCli(spec) {
 		console.error(config.source !== void 0 ? `source not found: ${source}` : `bundled blank template not found at ${source} — run \`bun run build:skill\` to stage it`);
 		process.exit(1);
 	}
+	// --- overwrite guard: a deliverable on disk is the source of truth -------
+	// Never silently replace an existing output. Default: keep it untouched and
+	// write the next free version beside it (`name.v2.docx`). `--overwrite`
+	// (explicit "regenerate" instruction) backs it up first. Either way a
+	// hand-edit diff against the last baseline is reported so edits are never
+	// dropped unnoticed. See references/hand-edits.md.
+	let writeTarget = output;
+	let keptOriginal = null;
+	if (!config.dryRun && existsSync(output)) {
+		const st = await checkAgainstBaseline(output);
+		if (config.overwrite === true) {
+			if (st.locked) {
+				console.error(`[overwrite-guard] Cannot overwrite — ${output} looks open in Word/WPS (${st.locked}). Close it and re-run, or drop --overwrite to write a new version beside it.`);
+				process.exit(1);
+			}
+			const bak = backupExisting(output);
+			if (st.baselineFound && st.textChanged && st.diff) {
+				console.error(`[overwrite-guard] --overwrite: existing output has hand edits since the last baseline (${st.diff.counts.modified} modified, ${st.diff.counts.added} added, ${st.diff.counts.removed} removed). Backup: ${bak}`);
+				for (const l of formatDiffLines(st.diff, 5)) console.error("  " + l);
+			} else if (!st.baselineFound) {
+				console.error(`[overwrite-guard] --overwrite: no baseline for the existing file (cannot tell whether it was hand-edited). Backup: ${bak}`);
+			} else {
+				console.error(`[overwrite-guard] --overwrite: backup saved to ${bak}`);
+			}
+		} else {
+			writeTarget = nextVersionPath(output);
+			keptOriginal = output;
+			console.error(`[overwrite-guard] Output already exists — keeping it untouched; writing a new version instead: ${writeTarget}`);
+			if (!st.baselineFound) {
+				console.error(`[overwrite-guard] No docx-master baseline for the existing file — treating it as possibly hand-edited. To build on it, use it as \`source\` with edits[] (incremental apply) instead of regenerating.`);
+			} else if (st.textChanged === true && st.diff) {
+				console.error(`[overwrite-guard] Existing file was edited outside docx-master (${st.diff.counts.modified} modified, ${st.diff.counts.added} added, ${st.diff.counts.removed} removed paragraphs):`);
+				for (const l of formatDiffLines(st.diff, 6)) console.error("  " + l);
+				console.error(`[overwrite-guard] Those edits are NOT included in the new version. Build on them by pointing \`source\` at the existing file (or run check_updates.js ${output}).`);
+			} else if (st.textChanged === false) {
+				console.error(`[overwrite-guard] Existing file was only re-saved (bytes differ, paragraph text identical).`);
+			} else if (st.error) {
+				console.error(`[overwrite-guard] Could not compare existing file against its baseline: ${st.error}`);
+			}
+		}
+	} else if (config.dryRun && existsSync(output) && config.overwrite !== true) {
+		console.error(`[overwrite-guard] dry-run note: ${output} exists — a real run keeps it untouched and writes ${nextVersionPath(output)} (unless --overwrite).`);
+	}
 	try {
-		await applyStyles(source, output, config);
+		await applyStyles(source, writeTarget, config);
 	} catch (err) {
-		if (existsSync(output)) try {
-			unlinkSync(output);
+		if (existsSync(writeTarget)) try {
+			unlinkSync(writeTarget);
 		} catch {}
 		console.error(`Error: ${err.message}`);
 		process.exit(1);
+	}
+	if (!config.dryRun) {
+		if (keptOriginal) console.log(`\n[overwrite-guard] Kept existing file untouched: ${keptOriginal}\n[overwrite-guard] New version written:            ${writeTarget}`);
+		try {
+			await recordBaseline(writeTarget, { generator: "docx-master apply", source: config.source !== void 0 ? source : null, config: resolve(configPath) });
+		} catch (err) {
+			console.error(`[baseline] Could not record baseline for ${writeTarget}: ${err.message}`);
+		}
 	}
 }
 
